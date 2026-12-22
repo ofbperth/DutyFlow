@@ -952,6 +952,7 @@ export default function SchedulerDashboard({
         <div className="min-w-0">
           {viewMode === 'calendar' ? (
             <FourWeekCalendarView
+              rotationGroup={groups.find(group => group.id !== 'unassigned' && myInvolvedGroupIds.has(group.id))}
               dates={datesArray}
               assignments={shifts
                 .filter(s => {

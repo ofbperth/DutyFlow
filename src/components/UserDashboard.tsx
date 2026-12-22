@@ -661,6 +661,7 @@ export default function UserDashboard({
                 return (
                   <>
                     <FourWeekCalendarView
+                      rotationGroup={isUnassigned ? undefined : myGroup}
                       dates={datesArray}
                       assignments={assignments}
                       currentUserId={currentUser.id}

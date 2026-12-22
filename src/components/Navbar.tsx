@@ -1,4 +1,5 @@
 import { useRef } from 'react';
+import Wordmark from './Wordmark';
 import { ArrowRightLeft, Calendar, Clock, Layers, Settings, Shield, UserRound } from 'lucide-react';
 import { User } from '../types';
 
@@ -30,8 +31,7 @@ export default function Navbar({ user, onLogout, activeTab, setActiveTab, onOpen
     <header id="main-nav" className="sticky top-0 z-40 border-b border-slate-800 bg-slate-950">
       <div className="mx-auto grid max-w-screen-2xl grid-cols-[1fr_auto] items-center gap-x-3 px-3 py-2 sm:px-6 lg:grid-cols-[auto_1fr_auto]">
         <button type="button" className="flex min-h-10 items-center gap-2 justify-self-start text-base font-bold" onClick={() => setActiveTab('schedule')}>
-          <img src="/logo-nobg.png" alt="" className="h-7 w-7 object-contain" />
-          DutyFlow
+          <span className="text-lg"><Wordmark /></span>
         </button>
         {user && (
           <nav aria-label="Main navigation" className="col-span-2 row-start-2 grid grid-cols-4 gap-1 lg:col-span-1 lg:col-start-2 lg:row-start-1 lg:flex lg:justify-center">

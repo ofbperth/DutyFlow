@@ -147,6 +147,7 @@ export interface ShiftAssignment {
 }
 
 export interface FourWeekCalendarViewProps {
+  rotationGroup?: DoctorGroup;
   dates: string[];
   assignments: ShiftAssignment[];
   currentUserId?: string;

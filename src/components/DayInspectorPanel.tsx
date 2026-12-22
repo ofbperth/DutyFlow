@@ -74,7 +74,8 @@ export default function DayInspectorPanel({
   const holiday = holidays.find(h => h.date === selectedDate);
 
   // Filter assignments for selected date
-  const dayAssignments = assignments.filter(a => a.date === selectedDate);
+  const dayAssignments = assignments.filter(a => a.date === selectedDate)
+    .sort((a, b) => (a.startTime ?? '').localeCompare(b.startTime ?? ''));
 
   // Calculate shift hours helper
   const calculateShiftHours = (startTime?: string, endTime?: string): number | null => {
@@ -120,9 +121,9 @@ export default function DayInspectorPanel({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="p-5 border-b border-white/10 bg-slate-900/80 backdrop-blur-md flex items-start justify-between gap-4">
+        <div className="p-3 lg:p-5 border-b border-white/10 bg-slate-900/80 backdrop-blur-md flex items-start justify-between gap-4">
           <div className="space-y-1">
-            <div className="flex items-center gap-2">
+            <div className="hidden lg:flex items-center gap-2">
               <span className="p-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
                 <Calendar className="h-4 w-4" />
               </span>
@@ -173,7 +174,7 @@ export default function DayInspectorPanel({
         )}
 
         {/* Staff Roster Cards List */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-3.5 scrollbar-thin">
+        <div className="flex-1 overflow-y-auto overscroll-contain p-3 space-y-2 lg:p-5 lg:space-y-3.5 scrollbar-thin">
           {dayAssignments.length === 0 ? (
             <div className="p-8 text-center border border-dashed border-white/10 rounded-2xl bg-white/[0.01]">
               <Calendar className="h-8 w-8 text-slate-500 mx-auto mb-2 opacity-50" />
@@ -198,15 +199,15 @@ export default function DayInspectorPanel({
               return (
                 <div
                   key={a.id}
-                  className="rounded-2xl p-4 bg-white/5 border border-white/10 hover:border-white/20 transition-colors space-y-3 relative"
+                  className={`rounded-xl p-2 lg:p-4 border border-white/10 hover:border-white/20 transition-colors space-y-1 lg:space-y-3 relative ${a.isCurrentUser ? 'bg-amber-400/10' : 'bg-white/5'}`}
                   style={{
                     borderLeft: `2px solid ${a.color || '#3b82f6'}`
                   }}
                   data-assignment-id={a.id}
                 >
                   {/* Card Header: Doctor & Group info */}
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
+                  <div className="flex flex-wrap items-start justify-between gap-1 lg:gap-3">
+                    <div className="min-w-0 [overflow-wrap:anywhere]">
                       <div className="flex items-center gap-2">
                         <span className="text-base font-semibold text-white [overflow-wrap:anywhere]">
                           {displayName}
@@ -241,12 +242,12 @@ export default function DayInspectorPanel({
                       }}>
                         {a.shiftTypeName}
                       </div>
-                      {hours !== null && <div className="text-xs text-slate-300 mt-1">{hours} hrs</div>}
+                      {hours !== null && <div className="hidden lg:block text-xs text-slate-300 mt-1">{hours} hrs</div>}
                     </div>
                   </div>
 
                   {/* Duty Time */}
-                  <div className="flex items-center justify-between text-xs font-mono text-slate-300 pt-2 border-t border-white/5">
+                  <div className="flex items-center justify-between text-xs font-mono text-slate-300 lg:pt-2 lg:border-t border-white/5">
                     <div className="flex items-center gap-1.5">
                       <Clock className="h-3.5 w-3.5 text-slate-400" />
                       <span>{a.startTime && a.endTime ? `${a.startTime} – ${a.endTime}` : 'Time unavailable'}</span>
@@ -321,7 +322,7 @@ export default function DayInspectorPanel({
         </div>
 
         {/* Footer */}
-        <div className="p-4 border-t border-white/10 bg-slate-900/80 backdrop-blur-md flex items-center justify-between text-xs font-mono text-slate-400">
+        <div className="p-4 border-t border-white/10 bg-slate-900/80 backdrop-blur-md hidden lg:flex items-center justify-between text-xs font-mono text-slate-400">
           <span>DutyFlow Roster Inspector</span>
           <button
             type="button"

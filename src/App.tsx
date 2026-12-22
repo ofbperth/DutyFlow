@@ -1,4 +1,5 @@
 import React, { lazy, Suspense, useState, useEffect } from 'react';
+import Wordmark from './components/Wordmark';
 import {
   initAuth,
   googleSignIn,
@@ -276,10 +277,7 @@ export default function App() {
       <div className="min-h-screen bg-transparent flex flex-col items-center justify-center font-sans text-white relative">
         <div className="mesh-bg" />
         <div className="glass border border-white/10 rounded-3xl p-8 flex flex-col items-center text-center shadow-2xl relative">
-          <div className="relative mb-4">
-            <div className="absolute -inset-1 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 blur opacity-75 animate-pulse" />
-            <img src="/logo-nobg.png" alt="DutyFlow Loading" className="relative h-14 w-14 object-contain animate-bounce" />
-          </div>
+          <div className="mb-4 text-3xl"><Wordmark /></div>
           <div className="text-sm font-bold text-slate-100 font-display">Initializing DutyFlow Platform</div>
           <div className="text-[11px] text-slate-400 mt-1 font-mono">Synchronizing rosters & directories...</div>
         </div>

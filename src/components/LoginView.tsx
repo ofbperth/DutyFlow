@@ -1,4 +1,5 @@
 import React from 'react';
+import Wordmark from './Wordmark';
 import {
   Layers,
   ShieldCheck,
@@ -69,9 +70,8 @@ export default function LoginView({
       <header className="sticky top-0 z-50 backdrop-blur-xl bg-slate-950/80 border-b border-white/10 px-4 sm:px-8 py-4">
         <div className="max-w-7xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <img src="/logo-nobg.png" alt="DutyFlow Logo" className="h-9 w-9 object-contain" />
             <div className="flex flex-col">
-              <span className="text-xl font-extrabold text-white tracking-tight font-display">DutyFlow</span>
+              <span className="text-xl"><Wordmark /></span>
               <span className="text-[10px] text-teal-400 font-mono font-medium hidden sm:inline-block">Hospital Duty &amp; Roster Platform</span>
             </div>
           </div>
@@ -113,12 +113,8 @@ export default function LoginView({
             <span>Collaborative Healthcare Staff Scheduling &amp; Duty Roster Platform</span>
           </div>
 
-          <div className="inline-flex items-center justify-center my-2">
-            <img src="/logo-appicon.png" alt="DutyFlow Icon" className="h-20 w-20 rounded-3xl shadow-2xl shadow-teal-500/20 border border-white/10 object-cover" />
-          </div>
-
           <h1 className="text-4xl sm:text-6xl font-black text-white tracking-tight font-display leading-tight">
-            DutyFlow — Clinical Duty Scheduling &amp; <span className="bg-gradient-to-r from-teal-400 via-emerald-300 to-cyan-400 bg-clip-text text-transparent">iCalendar Sync</span>
+            <Wordmark /> — Clinical Duty Scheduling &amp; <span className="bg-gradient-to-r from-teal-400 via-emerald-300 to-cyan-400 bg-clip-text text-transparent">iCalendar Sync</span>
           </h1>
 
           <p className="text-sm sm:text-base text-slate-300 max-w-2xl mx-auto leading-relaxed font-normal">
@@ -332,8 +328,7 @@ export default function LoginView({
       <footer className="border-t border-white/10 bg-slate-950 py-8 px-4 sm:px-8 mt-12 relative z-10">
         <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-4 text-xs text-slate-400">
           <div className="flex items-center gap-2">
-            <img src="/logo-nobg.png" alt="DutyFlow Logo" className="h-6 w-6 object-contain" />
-            <span className="font-bold text-white font-display">DutyFlow Platform</span>
+            <Wordmark />
             <span>&bull;</span>
             <span>Hospital Staff Shift Scheduler</span>
           </div>
