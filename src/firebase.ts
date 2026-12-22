@@ -30,7 +30,23 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import { User, Role, ShiftTemplate, Shift, Availability, ShiftSwap, Holiday, SchedulePeriod, DoctorGroup, GroupRotationAssignment } from './types';
-
+// A shift may have been reassigned or published since the day was opened.
+export async function deleteReviewedShifts(reviewed: Shift[]) {
+  await runTransaction(db, async tx => {
+    const refs = reviewed.map(s => doc(db, 'shifts', s.id));
+    const records = await Promise.all(refs.map(ref => tx.get(ref)));
+    records.forEach((record, index) => {
+      const expected = reviewed[index];
+      const current = record.data() as Shift | undefined;
+      if (!current || current.userId !== expected.userId || current.date !== expected.date ||
+          current.status !== expected.status || current.templateId !== expected.templateId ||
+          current.targetGroupId !== expected.targetGroupId) {
+        throw new Error('Shift changed. Refresh and review the day before deleting.');
+      }
+    });
+    refs.forEach(ref => tx.delete(ref));
+  });
+}
 // Initialize Firebase
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);

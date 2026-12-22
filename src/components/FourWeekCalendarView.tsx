@@ -6,7 +6,7 @@ const dayLabel = (date: string, options: Intl.DateTimeFormatOptions) =>
   new Date(date + 'T00:00:00').toLocaleDateString('en-GB', options);
 
 export default function FourWeekCalendarView({
-  dates, assignments, currentUserId, onSelectDate, selectedDate, onDropShift, rotationGroup,
+  dates, assignments, currentUserId, onSelectDate, selectedDate, onDropShift, rotationGroup, selfScheduling,
   copiedRosterDate, selectedDates = [], onToggleSelectDate, onContextMenuDate, holidays = []
 }: FourWeekCalendarViewProps) {
   const [dragOverDate, setDragOverDate] = useState<string | null>(null);
@@ -69,11 +69,12 @@ export default function FourWeekCalendarView({
           {dates.length > 0 && new Intl.DateTimeFormat('en-GB', { month: 'short', year: 'numeric' })
             .formatRange(new Date(dates[0] + 'T00:00:00'), new Date(dates[dates.length - 1] + 'T00:00:00'))}
         </h2>
+        {selfScheduling ? <span className="text-xs text-slate-300">Tap a date to add a shift</span> :
         <label className="flex min-h-10 cursor-pointer items-center gap-2 text-xs lg:text-sm">
           <input type="checkbox" className="h-5 w-9 cursor-pointer appearance-none rounded-full bg-slate-600 p-[3px] before:block before:size-3.5 before:rounded-full before:bg-white checked:bg-amber-300 checked:before:translate-x-4 checked:before:bg-slate-900" checked={highlightMine}
             onChange={event => setHighlightMine(event.target.checked)} />
           Highlight only my shifts
-        </label>
+        </label>}
       </div>
       {copiedRosterDate && <p className="text-sm text-amber-200" role="status">Roster copied · {copiedRosterDate}</p>}
       <div className="lg:overflow-x-auto lg:rounded-xl lg:border lg:border-slate-700">
@@ -209,7 +210,7 @@ export default function FourWeekCalendarView({
         ))}
         <span className="flex items-center gap-1"><span className="size-2 rounded-full bg-[#ffcf67]" />My shifts</span>
         {assignments.some(item => item.status === 'draft') && <span>* Draft</span>}
-        <span className="ml-auto text-slate-400">Tap a day for details</span>
+        {!selfScheduling && <span className="ml-auto text-slate-400">Tap a day for details</span>}
       </div>
     </section>
   );

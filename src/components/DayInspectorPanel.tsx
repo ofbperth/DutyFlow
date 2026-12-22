@@ -29,6 +29,7 @@ export default function DayInspectorPanel({
   onClose,
   isScheduler = false,
   canEditAssignment,
+  dayActions,
   onAddAssignment,
   onEditAssignment,
   onRemoveAssignment
@@ -174,6 +175,7 @@ export default function DayInspectorPanel({
           </div>
         )}
 
+        {dayActions}
         {/* Staff Roster Cards List */}
         <div className="flex-1 overflow-y-auto overscroll-contain p-3 space-y-2 lg:p-5 lg:space-y-3.5 scrollbar-thin">
           {dayAssignments.length === 0 ? (

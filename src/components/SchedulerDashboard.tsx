@@ -1,4 +1,4 @@
-import { canSchedule } from '../rosterPermissions';
+import { buildScheduleScope, type ScheduleMode } from '../scheduleScope';
 import { useMatrixWindow } from './MatrixControls';
 import React, { useState } from 'react';
 import {
@@ -17,16 +17,15 @@ import {
   ExternalLink,
   RefreshCw,
   BarChart3,
-  FileText,
-  Filter
+  FileText
 } from 'lucide-react';
-import { User, Shift, ShiftTemplate, Availability, Holiday, SchedulePeriod, DoctorGroup, GroupRotationAssignment, CROSS_GROUP_RULES, getAllowedTargetGroupIdsForHomeGroup, ViewMode, ShiftAssignment } from '../types';
+import { User, Shift, ShiftTemplate, Availability, Holiday, SchedulePeriod, DoctorGroup, GroupRotationAssignment, ViewMode, ShiftAssignment } from '../types';
 import FourWeekCalendarView from './FourWeekCalendarView';
 import BatchAssignModal from './BatchAssignModal';
 import DayInspectorPanel from './DayInspectorPanel';
 import AssignShiftModal from './AssignShiftModal';
 import { exportScheduleToPDF } from '../utils/pdfExport';
-import { publishDraft, saveShift, deleteShift, checkDoubleShift, saveDoctorGroup, deleteDoctorGroup, updateUserGroupAssignment } from '../firebase';
+import { publishDraft, saveShift, deleteReviewedShifts, checkDoubleShift, saveDoctorGroup, deleteDoctorGroup, updateUserGroupAssignment } from '../firebase';
 
 interface SchedulerDashboardProps {
   currentUser: User;
@@ -41,20 +40,86 @@ interface SchedulerDashboardProps {
   onRefresh: () => Promise<void>;
 }
 
-export default function SchedulerDashboard({
+export default function SchedulerDashboard(props: SchedulerDashboardProps) {
+  return <React.Fragment key={props.currentUser.id + ':' + props.currentUser.role}><ScheduleModes {...props} /></React.Fragment>;
+}
+
+function ScheduleModes(props: SchedulerDashboardProps) {
+  const { currentUser, groups, rotationAssignments, schedulePeriod } = props;
+  const admin = currentUser.role === 'admin';
+  const home = rotationAssignments.find(a => a.userId === currentUser.id)?.groupId;
+  const rotations = groups.filter(g => !g.isUniversal && !['group-universal', 'group-pooled', 'unassigned'].includes(g.id));
+  const storageKey = 'dutyflow.schedule.' + currentUser.id;
+  const [choice, setChoice] = useState<{ mode: ScheduleMode; groupId: string }>(() => {
+    if (!admin) return { mode: 'rotation', groupId: '' };
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey) || 'null');
+      if (['myself', 'rotation', 'all'].includes(saved?.mode) && typeof saved.groupId === 'string') return saved;
+    } catch { /* Storage may be disabled. */ }
+    return { mode: 'myself', groupId: '' };
+  });
+  const choose = (mode: ScheduleMode, groupId = choice.groupId) => {
+    if (!admin) return;
+    setChoice({ mode, groupId });
+    try { localStorage.setItem(storageKey, JSON.stringify({ mode, groupId })); } catch { /* Session only. */ }
+  };
+  // Never expand a removed group to an unrestricted schedule.
+  const mode = choice.mode === 'all' && choice.groupId && !rotations.some(g => g.id === choice.groupId)
+    ? 'myself' : choice.mode;
+  const groupId = mode === 'all' ? choice.groupId : home;
+  const group = rotations.find(g => g.id === groupId);
+  const label = mode === 'myself' ? 'Myself' : group?.name ?? (mode === 'all' ? 'All Groups' : 'No rotation');
+  const resetKey = JSON.stringify([mode, groupId, home, schedulePeriod?.startDate, schedulePeriod?.endDate]);
+  return (
+    <div className="mx-auto max-w-7xl">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-xl font-bold">Rotation Schedules</h1>
+        {admin && (
+          <div className="flex flex-wrap items-center gap-2">
+            <div role="group" aria-label="Scheduling mode" className="flex rounded-xl border border-slate-700 bg-slate-900 p-1">
+              {([['myself', 'Myself'], ['rotation', 'My Rotation'], ['all', 'All Groups']] as const).map(([value, name]) => (
+                <button key={value} type="button" aria-pressed={mode === value}
+                  className="min-h-10 rounded-lg px-2 text-sm font-medium text-slate-300 hover:bg-slate-800 aria-pressed:bg-emerald-400/15 aria-pressed:text-emerald-200 sm:px-4"
+                  onClick={() => choose(value, value === 'all' && !rotations.some(g => g.id === choice.groupId) ? '' : choice.groupId)}>
+                  {name}
+                </button>
+              ))}
+            </div>
+            {mode === 'all' && (
+              <select aria-label="Filter rotation" className="duty-control max-w-full" value={choice.groupId}
+                onChange={event => choose('all', event.target.value)}>
+                <option value="">All Groups</option>
+                {rotations.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
+              </select>
+            )}
+          </div>
+        )}
+      </div>
+      {mode === 'rotation' && !group
+        ? <p className="my-4 text-sm text-amber-200">Choose your rotation in Settings to schedule your team.</p>
+        : <React.Fragment key={resetKey}>
+            <ScheduleWorkspace {...props} mode={mode} group={group} scopeLabel={label} />
+          </React.Fragment>}
+    </div>
+  );
+}
+
+// Changing scope remounts the workspace, clearing copied days, pending actions and selections.
+function ScheduleWorkspace({
+  mode, group: scopeGroup, scopeLabel,
   currentUser,
   users,
   templates,
-  shifts,
+  shifts: allShifts,
   availabilities,
   holidays,
   schedulePeriod,
   groups,
   rotationAssignments,
   onRefresh
-}: SchedulerDashboardProps) {
-
-  const [currentDate, setCurrentDate] = useState<Date>(new Date(2026, 6, 1)); // Default to July 2026
+}: SchedulerDashboardProps & { mode: ScheduleMode; group?: DoctorGroup; scopeLabel: string }) {
+  const myself = mode === 'myself';
+  const [selecting, setSelecting] = useState(false);
   
   // Modal states for Rotations & Shift Assignments
   const [assignModalData, setAssignModalData] = useState<{ isOpen: boolean; selectedDate: string; shiftTypeId: string } | null>(null);
@@ -75,7 +140,7 @@ export default function SchedulerDashboard({
   const [isExportingPDF, setIsExportingPDF] = useState(false);
   const [exportGroupId, setExportGroupId] = useState('');
   const isAdmin = currentUser.role === 'admin';
-  const selectedExportGroup = groups.find(group => group.id === exportGroupId);
+  const selectedExportGroup = scopeGroup ?? groups.find(group => group.id === exportGroupId);
   const [isAssigningShiftKey, setIsAssigningShiftKey] = useState<string | null>(null); // format: `${userId}_${dateStr}`
   const [isRemovingShiftId, setIsRemovingShiftId] = useState<string | null>(null);
 
@@ -83,13 +148,12 @@ export default function SchedulerDashboard({
   const [showRemoveConfirm, setShowRemoveConfirm] = useState(false);
   const [conflictCell, setConflictCell] = useState<{ userId: string; dateStr: string; templateId: string } | null>(null);
   const [showPublishConfirm, setShowPublishConfirm] = useState(false);
-  const [draftCountToPublish, setDraftCountToPublish] = useState(0);
+  const [reviewedDrafts, setReviewedDrafts] = useState<Shift[]>([]);
 
   // Inline assignment state
   const [addingToGroupId, setAddingToGroupId] = useState<string | null>(null);
 
-  // Filter state
-  const [showOnlyInvolved, setShowOnlyInvolved] = useState(true);
+
 
   // 4-Week Calendar View state
   const [viewMode, setViewMode] = useState<ViewMode>('calendar');
@@ -173,6 +237,29 @@ export default function SchedulerDashboard({
 
   const datesArray = getDatesInRange(activePeriod.startDate, activePeriod.endDate);
   const matrix = useMatrixWindow(datesArray);
+  const { shifts, filteredTemplates, schedulableUsers, canManageAssignment, canManageShift,
+    displayedGroupsWithUsers, unassignedUsers, filteredDoctors } = buildScheduleScope({
+    mode, groupId: scopeGroup?.id, currentUser, users, templates, allShifts, groups, rotationAssignments,
+    startDate: activePeriod.startDate, endDate: activePeriod.endDate,
+  });
+  const myGroupId = scopeGroup?.id;
+  const shouldShowUnassigned = unassignedUsers.length > 0;
+  const draftShifts = shifts.filter(s => s.status === 'draft' && canManageShift(s));
+  const assignments: ShiftAssignment[] = shifts.map(s => {
+    const user = users.find(u => u.id === s.userId);
+    const template = templates.find(t => t.id === s.templateId);
+    return {
+      id: s.id, userId: s.userId, date: s.date, userName: user?.name || 'Unknown Staff',
+      shiftTypeId: s.templateId, shiftTypeName: template?.name || 'Shift', color: template?.color || '#3b82f6',
+      isCurrentUser: s.userId === currentUser.id, startTime: template?.startTime, endTime: template?.endTime,
+      status: s.status, notes: s.notes, targetGroupId: s.targetGroupId
+    };
+  });
+  const openAssignment = (dateStr: string) => {
+    setSelectedDate(null);
+    if (myself) setAssigningCell({ userId: currentUser.id, dateStr });
+    else setAssignModalData({ isOpen: true, selectedDate: dateStr, shiftTypeId: filteredTemplates[0]?.id || '' });
+  };
 
 
 
@@ -202,6 +289,7 @@ export default function SchedulerDashboard({
       triggerStatus('Invalid shift template dropped.', 'error');
       return;
     }
+    if (myself) return assignShift(currentUser.id, dateStr, templateId);
     setAssignModalData({
       isOpen: true,
       selectedDate: dateStr,
@@ -220,7 +308,16 @@ export default function SchedulerDashboard({
   const handleBatchAssignShifts = async (dates: string[], templateId: string, userId?: string) => {
     if (!dates || dates.length === 0) return;
     const temp = templates.find(t => t.id === templateId);
-    const targetUser = userId || currentUser.id;
+    const targetUser = myself ? currentUser.id : userId;
+    if (!targetUser || dates.some(d => !datesArray.includes(d))) {
+      triggerStatus('Choose a staff member and dates inside this rotation.', 'error');
+      return;
+    }
+    const conflict = dates.find(d => checkDoubleShift(allShifts, targetUser, d, templateId, templates));
+    if (conflict) {
+      triggerStatus(`Overlapping shift on ${conflict}. No shifts added.`, 'error');
+      return;
+    }
     if (!temp || !canManageAssignment(targetUser, temp)) {
       triggerStatus('Choose a permitted staff and shift combination for your rotation.', 'error');
       return;
@@ -243,6 +340,7 @@ export default function SchedulerDashboard({
       await Promise.all(promises);
       await onRefresh();
       setSelectedDates([]);
+      setSelecting(false);
       triggerStatus(`Successfully assigned ${temp?.name || 'shift'} to ${dates.length} dates.`);
     } catch (err: any) {
       triggerStatus(err.message || 'Failed to execute batch assign', 'error');
@@ -251,14 +349,15 @@ export default function SchedulerDashboard({
 
   // Copy Day Roster
   const handleCopyDayRoster = (sourceDate: string) => {
-    const dayShifts = shifts.filter(s => s.date === sourceDate);
+    const dayShifts = shifts.filter(s => s.date === sourceDate && canManageShift(s));
+    if (!dayShifts.length) return;
     setCopiedRosterDate(sourceDate);
     triggerStatus(`Copied day roster from ${sourceDate} (${dayShifts.length} shifts).`);
   };
 
   // Paste Day Roster
   const handlePasteDayRoster = async (targetDate: string) => {
-    if (!copiedRosterDate) {
+    if (!copiedRosterDate || !datesArray.includes(targetDate)) {
       triggerStatus('No copied roster available to paste.', 'error');
       return;
     }
@@ -270,6 +369,13 @@ export default function SchedulerDashboard({
     const sourceShifts = shifts.filter(s => s.date === copiedRosterDate && canManageShift(s));
     if (sourceShifts.length === 0) {
       triggerStatus('No shifts from your group are available to paste.', 'error');
+      return;
+    }
+    if (sourceShifts.some(s => {
+      const t = templates.find(item => item.id === s.templateId);
+      return !t || !canManageAssignment(s.userId, t) || checkDoubleShift(allShifts, s.userId, targetDate, s.templateId, templates);
+    })) {
+      triggerStatus('Cannot paste. Check shift permissions and overlapping shifts.', 'error');
       return;
     }
     try {
@@ -303,9 +409,9 @@ export default function SchedulerDashboard({
       return;
     }
 
+    if (!window.confirm(`Clear ${targetShifts.length} shift(s) for ${scopeLabel} on ${dateStr}? This also removes published shifts in this selection.`)) return;
     try {
-      const promises = targetShifts.map(s => deleteShift(s.id));
-      await Promise.all(promises);
+      await deleteReviewedShifts(targetShifts);
       await onRefresh();
       triggerStatus(`Cleared all ${targetShifts.length} shift(s) on ${dateStr}.`);
     } catch (err: any) {
@@ -316,13 +422,13 @@ export default function SchedulerDashboard({
   // Core Shift Assignment Logic
   const assignShift = async (userId: string, dateStr: string, templateId: string, force = false) => {
     const selectedTemplate = templates.find(t => t.id === templateId);
-    if (!selectedTemplate || !canManageAssignment(userId, selectedTemplate)) {
+    if (!datesArray.includes(dateStr) || !selectedTemplate || !canManageAssignment(userId, selectedTemplate)) {
       triggerStatus('Choose a permitted staff and shift combination for your rotation.', 'error');
       return;
     }
 
     // Check Double Shift
-    if (checkDoubleShift(shifts, userId, dateStr, templateId, templates)) {
+    if (checkDoubleShift(allShifts, userId, dateStr, templateId, templates)) {
       const u = users.find(u => u.id === userId);
       triggerStatus(`Double shift is prohibited in this hospital. Dr. ${u?.name} is already assigned to a shift on ${dateStr}.`, 'error');
       return;
@@ -338,7 +444,7 @@ export default function SchedulerDashboard({
     setIsAssigningShiftKey(`${userId}_${dateStr}`);
     try {
       const temp = selectedTemplate;
-      const shiftId = `shift-${Date.now()}`;
+      const shiftId = crypto.randomUUID();
       const newShift: Shift = {
         id: shiftId,
         userId,
@@ -367,7 +473,7 @@ export default function SchedulerDashboard({
     }
     setIsRemovingShiftId(shift.id);
     try {
-      await deleteShift(shift.id);
+      await deleteReviewedShifts([shift]);
       handleOpenShiftMenu(null);
       await onRefresh();
       triggerStatus('Shift assignment removed.');
@@ -380,37 +486,29 @@ export default function SchedulerDashboard({
 
   // Publish Schedule Trigger
   const handlePublishAll = () => {
-    const draftShifts = shifts.filter(
-      s => s.status === 'draft' &&
-           s.date >= activePeriod.startDate &&
-           s.date <= activePeriod.endDate &&
-           canManageShift(s)
-    );
 
     if (draftShifts.length === 0) {
       triggerStatus('No draft shifts found to publish for this rotation.', 'error');
       return;
     }
 
-    setDraftCountToPublish(draftShifts.length);
+    setReviewedDrafts(draftShifts);
     setShowPublishConfirm(true);
   };
 
   // Actual Publishing workflow run inside non-blocking modal confirmation
   const executePublishAll = async () => {
-    const draftShifts = shifts.filter(
-      s => s.status === 'draft' &&
-           s.date >= activePeriod.startDate &&
-           s.date <= activePeriod.endDate &&
-           canManageShift(s)
-    );
 
 
-    if (draftShifts.length === 0) return;
+    if (!draftShifts.length || draftShifts.length !== reviewedDrafts.length ||
+        reviewedDrafts.some(s => !canManageShift(s) || !draftShifts.some(d => d.id === s.id))) {
+      triggerStatus('Draft list changed. Review the schedule again.', 'error');
+      return;
+    }
 
     setIsPublishing(true);
     try {
-      const results = await Promise.allSettled(draftShifts.map(publishDraft));
+      const results = await Promise.allSettled(reviewedDrafts.map(publishDraft));
 
       await onRefresh();
       const failed = results.filter(result => result.status === 'rejected');
@@ -435,7 +533,7 @@ export default function SchedulerDashboard({
         currentUser,
         users,
         templates,
-        shifts,
+        shifts: allShifts,
         groups,
         rotationAssignments,
         schedulePeriod: activePeriod,
@@ -452,113 +550,18 @@ export default function SchedulerDashboard({
   };
 
 
-  // Group data
-  const unassignedUsers = users.filter(u => {
-    const assignment = rotationAssignments.find(a => a.userId === u.id);
-    if (!assignment) return true;
-    if (assignment.groupId === '' || assignment.groupId === 'unassigned') return true;
-    const groupExists = groups.some(g => g.id === assignment.groupId);
-    return !groupExists;
-  });
-
-  const groupsWithUsers = groups.map(g => {
-    const homeUsers = users.filter(u => {
-      const assignment = rotationAssignments.find(a => a.userId === u.id);
-      return assignment && assignment.groupId === g.id;
-    });
-
-    const allowedHomeGroupsForTarget = CROSS_GROUP_RULES[g.id] || [];
-    const outerUsers = users.filter(u => {
-      const assignment = rotationAssignments.find(a => a.userId === u.id);
-      const homeGroupId = assignment?.groupId;
-      if (!homeGroupId || homeGroupId === g.id) return false;
-      if (!allowedHomeGroupsForTarget.includes(homeGroupId)) return false;
-
-      return shifts.some(s => {
-        if (s.userId !== u.id || !datesArray.includes(s.date)) return false;
-        const targetId = s.targetGroupId || templates.find(t => t.id === s.templateId)?.groupId;
-        return targetId === g.id;
-      });
-    });
-
-    return {
-      group: g,
-      users: [...homeUsers, ...outerUsers]
-    };
-  });
-
-  const myInvolvedGroupIds = new Set(
-    rotationAssignments.filter(a => a.userId === currentUser.id).map(a => a.groupId)
-  );
-
-  const isUserUnassigned = unassignedUsers.some(u => u.id === currentUser.id);
-  const shouldShowUnassigned = isAdmin && (!showOnlyInvolved || isUserUnassigned);
-
-  const rotationByUser = new Map(rotationAssignments.map(a => [a.userId, a.groupId]));
-  const myGroupId = rotationByUser.get(currentUser.id);
-  const isGroupScopedScheduler = currentUser.role === 'scheduler';
-  const canManageAssignment = (userId: string, template: ShiftTemplate) =>
-    isAdmin || (isGroupScopedScheduler && canSchedule(myGroupId, rotationByUser.get(userId), template.groupId));
-  const canManageShift = (shift: Shift) => {
-    if (isAdmin) return true;
-    const template = templates.find(t => t.id === shift.templateId);
-    return !!template && (shift.targetGroupId ?? template.groupId) === template.groupId &&
-      canManageAssignment(shift.userId, template);
-  };
-  const schedulableUsers = isGroupScopedScheduler
-    ? users.filter(user => canSchedule(myGroupId, rotationByUser.get(user.id), myGroupId))
-    : users;
-  const displayedGroupsWithUsers = isGroupScopedScheduler
-    ? groups.filter(g => g.id === myGroupId).map(group => ({ group, users: schedulableUsers }))
-    : groupsWithUsers.filter(g => !showOnlyInvolved || myInvolvedGroupIds.has(g.group.id));
-
-  let filteredDoctors: User[] = [];
-  if (isGroupScopedScheduler) {
-    filteredDoctors = schedulableUsers;
-  } else if (myGroupId) {
-    const homeUsers = users.filter(u => {
-      const assignment = rotationAssignments.find(a => a.userId === u.id);
-      return assignment && assignment.groupId === myGroupId;
-    });
-
-    const allowedHomeGroupsForTarget = CROSS_GROUP_RULES[myGroupId] || [];
-    const outerUsers = users.filter(u => {
-      const assignment = rotationAssignments.find(a => a.userId === u.id);
-      const homeGroupId = assignment?.groupId;
-      if (!homeGroupId || homeGroupId === myGroupId) return false;
-      if (!allowedHomeGroupsForTarget.includes(homeGroupId)) return false;
-
-      return shifts.some(s => {
-        if (s.userId !== u.id || !datesArray.includes(s.date)) return false;
-        const targetId = s.targetGroupId || templates.find(t => t.id === s.templateId)?.groupId;
-        return targetId === myGroupId;
-      });
-    });
-
-    const combined = [...homeUsers, ...outerUsers];
-    filteredDoctors = combined.filter((u, index, self) => self.findIndex(x => x.id === u.id) === index);
-  } else {
-    const groupDoctors = displayedGroupsWithUsers.flatMap(g => g.users);
-    const uniqueGroupDoctors = groupDoctors.filter((u, index, self) => self.findIndex(x => x.id === u.id) === index);
-    filteredDoctors = uniqueGroupDoctors.length > 0 ? uniqueGroupDoctors : users;
-  }
-
-  const filteredTemplates = templates.filter(t => {
-    if (!myGroupId) return !isGroupScopedScheduler;
-    if (isGroupScopedScheduler) return canSchedule(myGroupId, myGroupId, t.groupId);
-    const allowedGroupIds = getAllowedTargetGroupIdsForHomeGroup(myGroupId, groups);
-
-    const isAllowedForGroup =
-      !!t.isPooled ||
-      allowedGroupIds.includes(t.groupId);
-    
-    const hasAssignedShift = shifts.some(
-      s => s.templateId === t.id && datesArray.includes(s.date) && filteredDoctors.some(d => d.id === s.userId)
+  const dayActions = (date: string) => {
+    const count = shifts.filter(s => s.date === date && canManageShift(s)).length;
+    return (
+      <div className="flex flex-wrap gap-2 p-2 text-xs">
+        <button className="duty-control" disabled={!count} onClick={() => { handleCopyDayRoster(date); setSelectedDate(null); setAssigningCell(null); }}>Copy day</button>
+        <button className="duty-control" disabled={!copiedRosterDate || copiedRosterDate === date}
+          onClick={() => { setSelectedDate(null); setAssigningCell(null); void handlePasteDayRoster(date); }}>Paste day</button>
+        <button className="duty-control text-rose-300" disabled={!count}
+          onClick={() => { setSelectedDate(null); setAssigningCell(null); void handleClearDayRoster(date); }}>Clear day ({count})</button>
+      </div>
     );
-
-    return isAllowedForGroup || hasAssignedShift;
-  });
-
+  };
 
   const renderUserRow = (u: User, currentGroup?: DoctorGroup) => {
     const isCurrentUser = u.id === currentUser.id;
@@ -715,13 +718,8 @@ export default function SchedulerDashboard({
         </div>
       )}
 
-      {/* Header */}
-      <div className="flex items-center justify-between mb-2 px-2">
-        <h1 className="text-xl font-extrabold text-white font-display">Rotation Schedules</h1>
-      </div>
-
       {/* Controller bar */}
-      <div className="glass border border-white/10 rounded-3xl p-5 shadow-lg flex flex-col md:flex-row md:items-center justify-between gap-4" id="scheduler-controls">
+      <div className="glass border border-white/10 rounded-3xl p-3 shadow-lg flex flex-wrap items-center justify-between gap-3" id="scheduler-controls">
         <div className="flex flex-wrap items-center gap-4">
           {/* Custom Rotation Period selector */}
           <div>
@@ -736,25 +734,7 @@ export default function SchedulerDashboard({
             </div>
           </div>
 
-          {/* Toggle Involved Groups Button */}
-          {isAdmin && <button
-            type="button"
-            onClick={() => setShowOnlyInvolved(!showOnlyInvolved)}
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:outline-none ${
-              showOnlyInvolved
-                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/50 shadow-lg shadow-emerald-500/10 hover:bg-emerald-500/30'
-                : 'bg-white/5 text-slate-400 border border-white/10 hover:bg-white/10 hover:text-white'
-            }`}
-            id="toggle-involved-groups-btn"
-          >
-            <Filter className="h-3.5 w-3.5" />
-            <span>My Involved Groups Only</span>
-            {showOnlyInvolved && (
-              <span className="bg-emerald-500/30 text-emerald-300 text-[10px] px-1.5 py-0.5 rounded-full font-mono font-bold">
-                ✓ Active
-              </span>
-            )}
-          </button>}
+          <span className="text-sm font-semibold text-emerald-300">{scopeLabel}</span>
         </div>
 
         {/* Action Buttons & View Switcher */}
@@ -777,7 +757,7 @@ export default function SchedulerDashboard({
             <button
               type="button"
               aria-pressed={viewMode === 'matrix'}
-              onClick={() => setViewMode('matrix')}
+              onClick={() => { setSelecting(false); setSelectedDates([]); setViewMode('matrix'); }}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                 viewMode === 'matrix'
                   ? 'bg-emerald-500 text-white shadow-lg shadow-emerald-500/20'
@@ -789,7 +769,12 @@ export default function SchedulerDashboard({
             </button>
           </div>
 
-          {/* Prominent Upper Panel Batch Assign Trigger */}
+          {viewMode === 'calendar' && (
+            <button type="button" className="duty-control" aria-pressed={selecting}
+              onClick={() => { setSelecting(!selecting); setSelectedDates([]); setSelectedDate(null); }}>
+              {selecting ? 'Cancel selection' : 'Select dates'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowBatchModal(true)}
@@ -797,10 +782,11 @@ export default function SchedulerDashboard({
             id="upper-panel-batch-assign-btn"
           >
             <Layers className="h-4 w-4" />
-            <span>Batch Assign</span>
+            <span>Batch Assign{selectedDates.length ? ` (${selectedDates.length})` : ''}</span>
           </button>
 
-          {isAdmin && (
+          {!myself && <>
+          {isAdmin && !scopeGroup && (
             <select
               aria-label="PDF export group"
               value={selectedExportGroup?.id ?? ''}
@@ -825,10 +811,11 @@ export default function SchedulerDashboard({
             {isExportingPDF ? 'Exporting PDF...' : 'Export Schedule (PDF)'}
           </button>
 
+          </>}
           {(currentUser.role === 'admin' || currentUser.role === 'scheduler') && (
             <>
               <button
-                disabled={isPublishing}
+                disabled={isPublishing || !draftShifts.length}
                 onClick={handlePublishAll}
                 className="flex items-center gap-1.5 bg-blue-400 hover:bg-blue-300 active:bg-blue-500 disabled:bg-blue-950 disabled:text-blue-500 text-blue-950 px-4 py-2 rounded-xl text-xs font-bold shadow-lg shadow-blue-500/15 transition-colors cursor-pointer disabled:cursor-not-allowed focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:outline-none"
                 id="publish-schedule-btn"
@@ -838,7 +825,7 @@ export default function SchedulerDashboard({
                 ) : (
                   <Sparkles className="h-3.5 w-3.5" />
                 )}
-                {isPublishing ? 'Publishing...' : 'Publish Drafts'}
+                {isPublishing ? 'Publishing...' : `${myself ? 'Publish My Shifts' : 'Publish Drafts'} (${draftShifts.length})`}
               </button>
             </>
           )}
@@ -868,7 +855,7 @@ export default function SchedulerDashboard({
                     <div
                       key={t.id}
                       draggable
-                      onDragStart={() => handleDragStartTemplate(t.id)}
+                      onDragStart={event => handleDragStartTemplate(t.id, event)}
                       className="py-2 px-2.5 rounded-xl bg-white/5 border border-white/5 hover:border-blue-500/40 hover:bg-white/10 transition-colors cursor-grab active:cursor-grabbing flex items-center justify-between"
                     >
                       <div>
@@ -899,7 +886,7 @@ export default function SchedulerDashboard({
                       <div
                         key={t.id}
                         draggable
-                        onDragStart={() => handleDragStartTemplate(t.id)}
+                        onDragStart={event => handleDragStartTemplate(t.id, event)}
                         className="py-2 px-2.5 rounded-xl bg-white/5 border border-white/5 hover:border-emerald-500/40 hover:bg-white/10 transition-colors cursor-grab active:cursor-grabbing flex items-center justify-between"
                       >
                         <div>
@@ -928,7 +915,7 @@ export default function SchedulerDashboard({
                     <div
                       key={t.id}
                       draggable
-                      onDragStart={() => handleDragStartTemplate(t.id)}
+                      onDragStart={event => handleDragStartTemplate(t.id, event)}
                       className="py-2 px-2.5 rounded-xl bg-white/5 border border-white/5 hover:border-amber-500/40 hover:bg-white/10 transition-colors cursor-grab active:cursor-grabbing flex items-center justify-between"
                     >
                       <div>
@@ -952,48 +939,12 @@ export default function SchedulerDashboard({
         <div className="min-w-0">
           {viewMode === 'calendar' ? (
             <FourWeekCalendarView
-              rotationGroup={groups.find(group => group.id !== 'unassigned' && myInvolvedGroupIds.has(group.id))}
+              selfScheduling={myself}
+              rotationGroup={scopeGroup}
               dates={datesArray}
-              assignments={shifts
-                .filter(s => {
-                  if (isGroupScopedScheduler) return canManageShift(s);
-                  if (showOnlyInvolved && myGroupId) {
-                    if (s.userId === currentUser.id) return true;
-                    const staffAssignment = rotationAssignments.find(a => a.userId === s.userId);
-                    const staffHomeGroupId = staffAssignment?.groupId;
-                    const template = templates.find(t => t.id === s.templateId);
-                    const shiftTargetGroupId = s.targetGroupId || template?.groupId;
-
-                    const isStaffInMyGroup = staffHomeGroupId === myGroupId;
-                    const isTargetInMyGroup = shiftTargetGroupId === myGroupId;
-
-                    if (!isStaffInMyGroup && !isTargetInMyGroup) {
-                      return false;
-                    }
-                  }
-                  return true;
-                })
-                .map(s => {
-                  const user = users.find(u => u.id === s.userId);
-                  const template = templates.find(t => t.id === s.templateId);
-                  return {
-                    id: s.id,
-                    userId: s.userId,
-                    userName: user?.name || 'Unknown Staff',
-                    date: s.date,
-                    shiftTypeId: s.templateId,
-                    shiftTypeName: template?.name || 'Shift',
-                    color: template?.color || '#3b82f6',
-                    isCurrentUser: s.userId === currentUser.id,
-                    startTime: template?.startTime,
-                    endTime: template?.endTime,
-                    status: s.status,
-                    notes: s.notes,
-                    targetGroupId: s.targetGroupId
-                  };
-                })}
+              assignments={assignments}
               currentUserId={currentUser.id}
-              onSelectDate={(date) => setSelectedDate(date)}
+              onSelectDate={selecting ? handleToggleSelectDate : myself ? openAssignment : setSelectedDate}
               selectedDate={selectedDate}
               onDropShift={handleCalendarDropShift}
               copiedRosterDate={copiedRosterDate}
@@ -1075,7 +1026,7 @@ export default function SchedulerDashboard({
                                 {isBalanced ? '✅ Equal Distribution' : '⚠️ Shift Imbalance'}
                               </span>
                             )}
-                            {currentUser.role === 'admin' && !group.isUniversal && (
+                            {isAdmin && !myself && !group.isUniversal && (
                               <div className="relative">
                                 <button
                                   onClick={() => setAddingToGroupId(addingToGroupId === group.id ? null : group.id)}
@@ -1119,7 +1070,7 @@ export default function SchedulerDashboard({
                         <td colSpan={matrix.visibleDates.length + 1} className="p-4 text-center border-b border-white/5 bg-white/[0.02]">
                           <div className="flex flex-col items-center justify-center gap-2 py-2">
                             <span className="text-xs text-slate-400">No doctors assigned to this group yet</span>
-                            {isAdmin && !group.isUniversal && (
+                            {isAdmin && !myself && !group.isUniversal && (
                               <button
                                 onClick={() => setAddingToGroupId(addingToGroupId === group.id ? null : group.id)}
                                 className="text-[10px] font-bold text-blue-400 bg-blue-500/10 hover:bg-blue-500/20 px-3 py-1.5 rounded-lg border border-blue-500/20 transition-colors"
@@ -1263,26 +1214,25 @@ export default function SchedulerDashboard({
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm overflow-y-auto" id="assigning-modal">
           <div className="relative m-auto max-h-[90vh] overflow-y-auto bg-slate-900 border border-white/10 rounded-3xl p-5 max-w-sm w-full space-y-4 shadow-2xl">
             <div>
-              <h3 className="text-sm font-bold text-white font-display">Assign Shift Assignment</h3>
+              <h3 className="text-sm font-bold text-white font-display">{myself ? 'Add my shift' : 'Assign shift'}</h3>
               <p className="text-xs text-slate-400 mt-1">Select a template to assign to {users.find(u => u.id === assigningCell.userId)?.name} on {assigningCell.dateStr}.</p>
             </div>
 
+            {myself && (
+              <>
+                {shifts.some(s => s.date === assigningCell.dateStr) && (
+                  <button className="duty-control w-full" onClick={() => { setSelectedDate(assigningCell.dateStr); setAssigningCell(null); }}>
+                    View or edit my shifts
+                  </button>
+                )}
+                {dayActions(assigningCell.dateStr)}
+              </>
+            )}
             <div className="space-y-2 max-h-60 overflow-y-auto">
-              {templates.filter(t => {
-                const userAssignment = rotationAssignments.find(a => a.userId === assigningCell.userId);
-                const userGroupId = userAssignment?.groupId;
-                if (isGroupScopedScheduler) return canManageAssignment(assigningCell.userId, t);
-                if (!userGroupId) return true;
-                
-                const allowedGroupIds = getAllowedTargetGroupIdsForHomeGroup(userGroupId, groups);
-
-                return (
-                  !!t.isPooled ||
-                  allowedGroupIds.includes(t.groupId)
-                );
-              }).map(t => (
+              {filteredTemplates.filter(t => canManageAssignment(assigningCell.userId, t)).map(t => (
                 <button
                   key={t.id}
+                  disabled={!!isAssigningShiftKey}
                   onClick={async () => {
                     await assignShift(assigningCell.userId, assigningCell.dateStr, t.id);
                     setAssigningCell(null);
@@ -1296,7 +1246,7 @@ export default function SchedulerDashboard({
                   <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: t.color }} />
                 </button>
               ))}
-              {templates.length === 0 && (
+              {filteredTemplates.length === 0 && (
                 <div className="text-center text-xs text-slate-500 py-4">No shift templates found.</div>
               )}
             </div>
@@ -1442,7 +1392,8 @@ export default function SchedulerDashboard({
               <div>
                 <h3 className="text-sm font-bold text-white font-display">Publish Schedule</h3>
                 <p className="text-xs text-slate-300 mt-2">
-                  Are you sure you want to publish <strong>{draftCountToPublish}</strong> draft shifts?
+                  Publish <strong>{reviewedDrafts.length}</strong> draft shifts for <strong>{scopeLabel}</strong>?
+                  <span className="mt-1 block">{activePeriod.startDate} – {activePeriod.endDate}</span>
                 </p>
                 <p className="text-xs text-slate-400 mt-1">
                   Real users will have these shifts finalized and available in their calendar feed.
@@ -1454,7 +1405,7 @@ export default function SchedulerDashboard({
               <button
                 onClick={() => {
                   setShowPublishConfirm(false);
-                  setDraftCountToPublish(0);
+                  setReviewedDrafts([]);
                 }}
                 className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-slate-300 text-xs font-semibold focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:outline-none"
               >
@@ -1464,7 +1415,7 @@ export default function SchedulerDashboard({
                 disabled={isPublishing}
                 onClick={async () => {
                   setShowPublishConfirm(false);
-                  setDraftCountToPublish(0);
+                  setReviewedDrafts([]);
                   await executePublishAll();
                 }}
                 className="px-4 py-2 rounded-xl bg-blue-400 hover:bg-blue-300 text-blue-950 text-xs font-bold transition-colors shadow-lg shadow-blue-500/20 disabled:opacity-50 cursor-pointer focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:outline-none"
@@ -1479,39 +1430,16 @@ export default function SchedulerDashboard({
       <DayInspectorPanel
         selectedDate={selectedDate}
         canEditAssignment={id => shifts.some(s => s.id === id && canManageShift(s))}
-        assignments={shifts.map(s => {
-          const user = users.find(u => u.id === s.userId);
-          const template = templates.find(t => t.id === s.templateId);
-          return {
-            id: s.id,
-            userId: s.userId,
-            userName: user?.name || 'Unknown Staff',
-            date: s.date,
-            shiftTypeId: s.templateId,
-            shiftTypeName: template?.name || 'Shift',
-            color: template?.color || '#3b82f6',
-            isCurrentUser: s.userId === currentUser.id,
-            startTime: template?.startTime,
-            endTime: template?.endTime,
-            status: s.status,
-            notes: s.notes,
-            targetGroupId: s.targetGroupId
-          };
-        })}
-        users={users}
+        assignments={assignments}
+        users={filteredDoctors}
         templates={templates}
         groups={groups}
         holidays={holidays}
         isOpen={Boolean(selectedDate)}
         onClose={() => setSelectedDate(null)}
         isScheduler={true}
-        onAddAssignment={(dateStr) => {
-          setAssignModalData({
-            isOpen: true,
-            selectedDate: dateStr,
-            shiftTypeId: filteredTemplates[0]?.id || ''
-          });
-        }}
+        dayActions={selectedDate && dayActions(selectedDate)}
+        onAddAssignment={openAssignment}
         onEditAssignment={async (assignmentId, notes) => {
           const targetShift = shifts.find(s => s.id === assignmentId);
           if (targetShift && canManageShift(targetShift)) {
@@ -1530,7 +1458,7 @@ export default function SchedulerDashboard({
           const targetShift = shifts.find(s => s.id === assignmentId);
           if (targetShift && canManageShift(targetShift)) {
             try {
-              await deleteShift(targetShift.id);
+              await deleteReviewedShifts([targetShift]);
               await onRefresh();
               triggerStatus('Shift assignment removed.');
             } catch (err: any) {
@@ -1560,6 +1488,9 @@ export default function SchedulerDashboard({
 
       {/* Batch Assignment Modal (Front Z-Index) */}
       <BatchAssignModal
+        selfScheduling={myself}
+        firstDate={activePeriod.startDate}
+        lastDate={activePeriod.endDate}
         selectedDates={selectedDates}
         templates={filteredTemplates}
         users={schedulableUsers}

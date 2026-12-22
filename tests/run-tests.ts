@@ -9,7 +9,7 @@ import './tier4-real-world-scenarios.test.ts';
 import './m5-group-scoping-filtering.test.ts';
 import './m7-ui-ux-enhancements.test.ts';
 import './m7-challenger-edge-cases.test.ts';
-
+import './schedule-scope.test.ts';
 async function main() {
   const result = await runner.run();
 

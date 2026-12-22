@@ -154,6 +154,7 @@ export interface ShiftAssignment {
 }
 
 export interface FourWeekCalendarViewProps {
+  selfScheduling?: boolean;
   rotationGroup?: DoctorGroup;
   dates: string[];
   assignments: ShiftAssignment[];
@@ -170,6 +171,7 @@ export interface FourWeekCalendarViewProps {
 }
 
 export interface DayInspectorPanelProps {
+  dayActions?: React.ReactNode;
   canEditAssignment?: (id: string) => boolean;
   selectedDate: string | null;
   assignments: ShiftAssignment[];
@@ -199,6 +201,9 @@ export interface TouchContextMenuProps {
 }
 
 export interface BatchAssignModalProps {
+  selfScheduling?: boolean;
+  firstDate?: string;
+  lastDate?: string;
   canAssign: (userId: string, template: ShiftTemplate) => boolean;
   selectedDates: string[];
   templates: ShiftTemplate[];

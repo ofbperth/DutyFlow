@@ -7,6 +7,7 @@ export default function BatchAssignModal({
   templates,
   users,
   canAssign,
+  selfScheduling, firstDate, lastDate,
   isOpen,
   onClose,
   onAssign,
@@ -18,7 +19,9 @@ export default function BatchAssignModal({
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
-    setDates(selectedDates || []);
+    setDates([...selectedDates]);
+    setSelectedUserId('');
+    setNewDateInput('');
   }, [selectedDates, isOpen]);
 
   if (!isOpen) return null;
@@ -27,7 +30,7 @@ export default function BatchAssignModal({
   const eligibleUsers = users.filter(u => selectedTemplate && canAssign(u.id, selectedTemplate));
 
   const handleAddDate = () => {
-    if (!newDateInput) return;
+    if (!newDateInput || (firstDate && newDateInput < firstDate) || (lastDate && newDateInput > lastDate)) return;
     if (!dates.includes(newDateInput)) {
       setDates(prev => [...prev, newDateInput].sort());
     }
@@ -40,14 +43,14 @@ export default function BatchAssignModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedTemplateId || dates.length === 0) return;
+    if (!selectedTemplate || !dates.length || (!selfScheduling && !eligibleUsers.some(u => u.id === selectedUserId))) return;
 
     setIsSubmitting(true);
     try {
       await onAssign(
         dates,
         selectedTemplateId,
-        selectedUserId ? selectedUserId : undefined
+        selfScheduling ? undefined : selectedUserId
       );
       onClose();
     } catch (err) {
@@ -76,7 +79,7 @@ export default function BatchAssignModal({
             </div>
             <div>
               <h2 className="text-base font-extrabold text-white font-display">
-                Batch Assign Shifts
+                {selfScheduling ? 'Batch Assign to Myself' : 'Batch Assign Shifts'}
               </h2>
               <p className="text-xs text-slate-400">
                 Assigning to{' '}
@@ -116,7 +119,7 @@ export default function BatchAssignModal({
           {/* Date Picker Input Row */}
           <div className="flex items-center gap-2">
             <input
-              type="date"
+              type="date" min={firstDate} max={lastDate}
               value={newDateInput}
               onChange={(e) => setNewDateInput(e.target.value)}
               className="flex-1 text-xs rounded-xl border border-white/10 bg-slate-800 p-2 text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
@@ -139,7 +142,7 @@ export default function BatchAssignModal({
                 No dates selected. Pick dates using the date selector above or click dates on the calendar.
               </div>
             ) : (
-              dates.sort().map((dateStr) => (
+              [...dates].sort().map((dateStr) => (
                 <span
                   key={dateStr}
                   className="px-2.5 py-1 rounded-lg bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-mono text-[11px] font-semibold flex items-center gap-1.5 shadow-sm group hover:border-indigo-400"
@@ -197,10 +200,9 @@ export default function BatchAssignModal({
             </div>
           </div>
 
-          {/* Target Staff Member Selector (Optional) */}
-          <div>
+          {!selfScheduling && <div>
             <label className="block text-[10px] font-mono uppercase tracking-widest text-slate-400 font-semibold mb-1.5">
-              Target Staff Member <span className="text-slate-500 font-normal">(Optional)</span>
+              Target Staff Member
             </label>
             <div className="relative">
               <UserIcon className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
@@ -210,7 +212,7 @@ export default function BatchAssignModal({
                 className="w-full text-xs rounded-xl border border-white/10 bg-slate-800 py-2.5 pl-9 pr-4 text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
                 id="batch-assign-user-select"
               >
-                <option value="">-- Assign to myself --</option>
+                <option value="">Choose a staff member</option>
                 {eligibleUsers.map((u) => (
                   <option key={u.id} value={u.id} className="bg-slate-900">
                     {u.name} {u.isVirtual ? '(Virtual)' : ''}
@@ -218,7 +220,7 @@ export default function BatchAssignModal({
                 ))}
               </select>
             </div>
-          </div>
+          </div>}
 
           {/* Form Action Buttons */}
           <div className="flex items-center justify-end gap-3 pt-3 border-t border-white/10">
@@ -232,7 +234,7 @@ export default function BatchAssignModal({
             </button>
             <button
               type="submit"
-              disabled={!selectedTemplateId || dates.length === 0 || isSubmitting}
+              disabled={!selectedTemplate || dates.length === 0 || isSubmitting || (!selfScheduling && !selectedUserId)}
               className="px-5 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 disabled:bg-slate-800 disabled:text-slate-500 text-white font-bold text-xs shadow-lg shadow-indigo-500/25 transition-all cursor-pointer disabled:cursor-not-allowed flex items-center gap-2"
               id="batch-submit-btn"
             >
