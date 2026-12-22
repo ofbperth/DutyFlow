@@ -1,4 +1,5 @@
 import { runner } from './test-framework.ts';
+import './ical-privacy.test.ts';
 import './personal-calendar.test.ts';
 import './roster-permissions.test.ts';
 import './tier1-feature-coverage.test.ts';

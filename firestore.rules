@@ -106,10 +106,9 @@ service cloud.firestore {
     }
 
     // 4. Shifts collection
-    match /shifts/{path=**} {
-      allow read: if true;
-    }
     match /shifts/{shiftId} {
+      // The public iCalendar feed queries only explicitly published shifts.
+      allow read: if isAuthenticated() || resource.data.status == 'published';
       allow create: if isAdmin() || (isScheduler() && manages(request.resource.data) &&
         request.resource.data.id == shiftId && request.resource.data.status == 'draft' &&
         request.resource.data.assignedBy == request.auth.uid);

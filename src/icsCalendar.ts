@@ -1,4 +1,4 @@
-import { Shift, ShiftTemplate, DoctorGroup, User } from './types';
+import type { Shift, ShiftTemplate, DoctorGroup, User } from './types';
 
 // Helper to format Date to YYYYMMDDTHHMMSS (Local Time for iCal with TZID)
 const formatICSDateLocal = (dateStr: string, timeStr: string): string => {
@@ -15,10 +15,10 @@ const getNextDayDateStr = (dateStr: string): string => {
 };
 
 export const generateICalendarFeed = (
-  user: User,
-  userShifts: Shift[],
-  templates: ShiftTemplate[],
-  groups: DoctorGroup[]
+  user: Pick<User, 'id'> & Partial<Pick<User, 'name'>>,
+  userShifts: Pick<Shift, 'id' | 'userId' | 'date' | 'status' | 'templateId' | 'targetGroupId'>[],
+  templates: Pick<ShiftTemplate, 'id' | 'name' | 'startTime' | 'endTime' | 'groupId'>[],
+  groups: Pick<DoctorGroup, 'id' | 'name'>[]
 ): string => {
   let ics = '';
   ics += 'BEGIN:VCALENDAR\r\n';
@@ -26,7 +26,7 @@ export const generateICalendarFeed = (
   ics += 'PRODID:-//DutyFlow//DutyFlow Calendar//EN\r\n';
   ics += 'CALSCALE:GREGORIAN\r\n';
   ics += 'METHOD:PUBLISH\r\n';
-  ics += `X-WR-CALNAME:DutyFlow: ${user.name}\r\n`;
+  ics += user.name ? `X-WR-CALNAME:DutyFlow: ${user.name}\r\n` : 'X-WR-CALNAME:DutyFlow Schedule\r\n';
   ics += 'X-WR-TIMEZONE:Asia/Bangkok\r\n';
   ics += 'BEGIN:VTIMEZONE\r\n';
   ics += 'TZID:Asia/Bangkok\r\n';
@@ -42,6 +42,7 @@ export const generateICalendarFeed = (
   const dtstamp = new Date().toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
 
   userShifts.forEach((shift) => {
+    if (shift.status !== 'published' || shift.userId !== user.id) return;
     const template = templates.find((t) => t.id === shift.templateId);
     const templateName = template ? template.name : 'Shift';
     const startTime = template ? (template.startTime || '08:00') : '08:00';
@@ -72,11 +73,7 @@ export const generateICalendarFeed = (
       ics += `LOCATION:${group.name}\r\n`;
     }
 
-    let description = `DutyFlow Shift: ${templateName}`;
-    if (shift.notes) {
-      description += `\\nNotes: ${shift.notes.replace(/\r?\n/g, '\\n')}`;
-    }
-    ics += `DESCRIPTION:${description}\r\n`;
+    ics += `DESCRIPTION:DutyFlow Shift: ${templateName}\r\n`;
     ics += 'SEQUENCE:0\r\n';
     ics += 'STATUS:CONFIRMED\r\n';
     ics += 'END:VEVENT\r\n';

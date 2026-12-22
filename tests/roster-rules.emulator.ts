@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { initializeApp } from 'firebase/app';
 import { connectFirestoreEmulator, getFirestore, doc, getDoc, setDoc, updateDoc, writeBatch, setLogLevel, terminate } from 'firebase/firestore';
 import { CROSS_GROUP_RULES } from '../src/types';
+import calendar from '../api/calendar';
+import { collection, getDocs } from 'firebase/firestore';
 
 setLogLevel('silent');
 const projectId = 'demo-dutyflow';
@@ -15,6 +17,8 @@ function client(uid: string) {
 }
 type Db = ReturnType<typeof client>;
 const admin = client('admin'), alice = client('alice'), bob = client('bob'), source = client('source'), target = client('target');
+const guest = getFirestore(initializeApp({ projectId }, 'guest'));
+connectFirestoreEmulator(guest, host, port);
 const denied = (operation: Promise<unknown>) => assert.rejects(operation, { code: 'permission-denied' });
 const ccu = 'group-ccu', icu = 'group-icu8n';
 function rotate(db: Db, uid: string, groupId: string) {
@@ -51,6 +55,31 @@ async function run() {
   await rotate(source, 'source', ccu);
   await rotate(target, 'target', icu);
   await assign(source, 'source', 'own', ccu);
+  await denied(getDoc(doc(guest, 'shifts', 'own')));
+  await denied(getDocs(collection(guest, 'shifts')));
+  assert.equal((await getDoc(doc(alice, 'shifts', 'own'))).data()?.status, 'draft');
+  await setDoc(doc(admin, 'shifts', 'public'), {
+    id: 'public', status: 'published', userId: 'alice', date: '2026-12-22', templateId: ccu, notes: 'PRIVATE_TEST'
+  });
+  await setDoc(doc(admin, 'shifts', 'other'), {
+    id: 'other', status: 'published', userId: 'bob', date: '2026-12-23', templateId: ccu
+  });
+  await updateDoc(doc(admin, 'shiftTemplates', ccu), { name: 'Night', startTime: '18:00', endTime: '08:00' });
+  assert.ok((await getDoc(doc(guest, 'shifts', 'public'))).exists());
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (_url, options) => originalFetch(
+      'http://' + host + ':' + port + '/v1/projects/' + projectId + '/databases/(default)/documents:runQuery', options);
+    const feed = await calendar({ query: { userId: 'alice.ics' } }, {
+      setHeader() {}, status(code: number) { assert.equal(code, 200); return this; }, send(body: string) { return body; }
+    });
+    assert.match(feed, /UID:public@dutyflow.com/);
+    assert.match(feed, /DTEND;TZID=Asia\/Bangkok:20261223T080000/);
+    assert.doesNotMatch(feed, /PRIVATE_TEST|UID:own@|UID:other@/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  console.log('PASS guest draft protection, published query and iCalendar feed');
   await denied(assign(target, 'target', 'reverse', ccu));
   await denied(assign(source, 'source', 'mismatch', ccu, 'group-icu3'));
   await rotate(source, 'source', 'group-rcu');
@@ -102,5 +131,5 @@ async function run() {
 try {
   await run();
 } finally {
-  await Promise.all([admin, alice, bob, source, target].map(db => terminate(db)));
+  await Promise.all([admin, alice, bob, source, target, guest].map(db => terminate(db)));
 }
