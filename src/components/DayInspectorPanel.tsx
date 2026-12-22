@@ -28,6 +28,7 @@ export default function DayInspectorPanel({
   isOpen,
   onClose,
   isScheduler = false,
+  canEditAssignment,
   onAddAssignment,
   onEditAssignment,
   onRemoveAssignment
@@ -254,7 +255,7 @@ export default function DayInspectorPanel({
                     </div>
 
                     {/* Scheduler Quick Action Buttons */}
-                    {isScheduler && (
+                    {isScheduler && (!canEditAssignment || canEditAssignment(a.id)) && (
                       <div className="flex items-center gap-1">
                         <button
                           type="button"

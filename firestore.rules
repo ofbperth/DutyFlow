@@ -28,33 +28,74 @@ service cloud.firestore {
       return isAuthenticated() && request.auth.uid == userId;
     }
 
-    function hasSchedulerScope() {
-      return isScheduler() &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.keys().hasAll(['homeGroupId']);
+    function selectable(group) {
+      return group is string && !(group in ['', 'unassigned', 'group-universal', 'group-pooled']) &&
+        exists(/databases/$(database)/documents/doctorGroups/$(group)) &&
+        get(/databases/$(database)/documents/doctorGroups/$(group)).data.get('isUniversal', false) != true;
     }
 
-    function isOwnGroupShift(shift) {
-      return hasSchedulerScope() &&
-        shift.targetGroupId == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.homeGroupId &&
-        get(/databases/$(database)/documents/users/$(shift.userId)).data.keys().hasAll(['homeGroupId']) &&
-        get(/databases/$(database)/documents/users/$(shift.userId)).data.homeGroupId ==
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.homeGroupId;
+    function rotationMatches(uid, profile) {
+      let rotation = getAfter(/databases/$(database)/documents/rotationAssignments/$(profile.rotationId)).data;
+      return rotation.userId == uid && rotation.periodId == 'current' &&
+        rotation.groupId == profile.homeGroupId && selectable(rotation.groupId);
     }
 
-    // 1. Users collection
+    function ownRotation(id, rotation) {
+      let profile = getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return rotation.userId == request.auth.uid && rotation.periodId == 'current' &&
+        profile.rotationId == id && profile.homeGroupId == rotation.groupId && selectable(rotation.groupId);
+    }
+
+    function permittedPair(home, target) {
+      return home == target ||
+        (target == 'group-1650' && home in ['group-nvmdown', 'group-nvm23-asd11']) ||
+        (target == 'group-icu8s' && home == 'group-rcu') ||
+        (target == 'group-icu8n' && home == 'group-ccu') ||
+        (target == 'group-icu3' && home == 'group-nvm23-asd11');
+    }
+
+    function manages(shift) {
+      let scope = get(/databases/$(database)/documents/users/$(request.auth.uid)).data.homeGroupId;
+      let home = get(/databases/$(database)/documents/users/$(shift.userId)).data.homeGroupId;
+      let target = get(/databases/$(database)/documents/shiftTemplates/$(shift.templateId)).data.groupId;
+      return scope in [home, target] && permittedPair(home, target) &&
+        shift.get('targetGroupId', target) == target && selectable(home) && selectable(target);
+    }
+
+    function publishedOwner(id, uid) {
+      let shift = get(/databases/$(database)/documents/shifts/$(id)).data;
+      return shift.userId == uid && shift.status == 'published';
+    }
+
+    function transferred(id, from, to, swapId) {
+      let after = getAfter(/databases/$(database)/documents/shifts/$(id)).data;
+      return publishedOwner(id, from) && after.userId == to && after.lastSwapId == swapId &&
+        after.diff(get(/databases/$(database)/documents/shifts/$(id)).data).affectedKeys().hasOnly(['userId', 'lastSwapId']);
+    }
+
+    function acceptsSwap(id) {
+      let swapId = request.resource.data.lastSwapId;
+      let path = /databases/$(database)/documents/shiftSwaps/$(swapId);
+      let swap = get(path).data;
+      return swap.targetUserId == request.auth.uid && swap.status == 'pending' &&
+        (id == swap.requestingShiftId || id == swap.targetShiftId) &&
+        getAfter(path).data.status == 'completed';
+    }
+
+    function validTrade(id, swap) {
+      return swap.requestingUserId != swap.targetUserId &&
+        transferred(swap.requestingShiftId, swap.requestingUserId, swap.targetUserId, id) &&
+        (swap.targetShiftId == null || transferred(swap.targetShiftId, swap.targetUserId, swap.requestingUserId, id));
+    }
+
     match /users/{userId} {
       allow read: if isAuthenticated();
-      allow create: if isAuthenticated() && (
-        isAdmin() ||
-        (isScheduler() && request.resource.data.role == 'user') ||
-        (isOwner(userId) && request.resource.data.role == 'user')
-      );
-      allow update: if isAuthenticated() && (
-        isAdmin() ||
-        (isOwner(userId) &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role']) &&
-          (request.resource.data.role == 'user' || request.resource.data.role == 'scheduler'))
-      );
+      allow create: if isAdmin() || (isOwner(userId) && request.resource.data.id == userId &&
+        request.resource.data.role == 'user' && request.resource.data.isVirtual == false &&
+        request.resource.data.keys().hasOnly(['id', 'role', 'name', 'email', 'isVirtual', 'createdAt']));
+      allow update: if isAdmin() || (isOwner(userId) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['homeGroupId', 'rotationId']) &&
+        rotationMatches(userId, request.resource.data));
       allow delete: if isAdmin();
     }
 
@@ -65,10 +106,21 @@ service cloud.firestore {
     }
 
     // 4. Shifts collection
-    match /shifts/{shiftId=**} {
+    match /shifts/{path=**} {
       allow read: if true;
-      allow create, update: if isAdmin() || isOwnGroupShift(request.resource.data);
-      allow delete: if isAdmin() || isOwnGroupShift(resource.data);
+    }
+    match /shifts/{shiftId} {
+      allow create: if isAdmin() || (isScheduler() && manages(request.resource.data) &&
+        request.resource.data.id == shiftId && request.resource.data.status == 'draft' &&
+        request.resource.data.assignedBy == request.auth.uid);
+      allow update: if isAdmin() ||
+        (isAuthenticated() && request.resource.data.diff(resource.data).affectedKeys().hasAny(['lastSwapId']) &&
+          acceptsSwap(shiftId)) ||
+        (isScheduler() && manages(resource.data) &&
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['notes']) ||
+           (resource.data.status == 'draft' && request.resource.data.status == 'published' &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'snapshot']))));
+      allow delete: if isAdmin() || (isScheduler() && manages(resource.data));
     }
 
     // 5. Availabilities collection
@@ -87,20 +139,21 @@ service cloud.firestore {
     }
 
     // 6. Shift Swaps collection
-    match /shiftSwaps/{swapId=**} {
+    match /shiftSwaps/{swapId} {
       allow read: if isAuthenticated();
-      allow create: if isAuthenticated() && (
-        isAdmin() ||
-        isScheduler() ||
-        (request.resource.data.requestingUserId == request.auth.uid)
-      );
-      allow update: if isAuthenticated() && (
-        isAdmin() ||
-        isScheduler() ||
-        (resource.data.requestingUserId == request.auth.uid) ||
-        (resource.data.targetUserId == request.auth.uid)
-      );
-      allow delete: if isAdmin() || isScheduler();
+      allow create: if isAuthenticated() && request.resource.data.id == swapId &&
+        request.resource.data.requestingUserId == request.auth.uid &&
+        request.resource.data.targetUserId != request.auth.uid &&
+        request.resource.data.status == 'pending' &&
+        publishedOwner(request.resource.data.requestingShiftId, request.auth.uid) &&
+        (request.resource.data.targetShiftId == null ||
+          publishedOwner(request.resource.data.targetShiftId, request.resource.data.targetUserId));
+      allow update: if isAuthenticated() && resource.data.targetUserId == request.auth.uid &&
+        resource.data.status == 'pending' &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
+        (request.resource.data.status == 'rejected' ||
+          (request.resource.data.status == 'completed' && validTrade(swapId, resource.data)));
+      allow delete: if isAdmin();
     }
 
     // 7. Holidays collection
@@ -129,7 +182,15 @@ service cloud.firestore {
     // 11. Rotation Assignments collection
     match /rotationAssignments/{assignmentId} {
       allow read: if isAuthenticated();
-      allow write: if isAdmin();
+      allow create: if isAdmin() || (isAuthenticated() &&
+        assignmentId == 'rot-' + request.auth.uid + '-current' &&
+        request.resource.data.id == assignmentId && request.resource.data.displayOrder == 0 &&
+        request.resource.data.keys().hasOnly(['id', 'periodId', 'userId', 'groupId', 'displayOrder']) &&
+        ownRotation(assignmentId, request.resource.data));
+      allow update: if isAdmin() || (isAuthenticated() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['groupId']) &&
+        ownRotation(assignmentId, request.resource.data));
+      allow delete: if isAdmin();
     }
   }
 }

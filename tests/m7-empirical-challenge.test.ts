@@ -197,44 +197,11 @@ runEmpiricalTest('R5-1: Status badge in Matrix view shift card is positioned in 
 
 
 // ----------------------------------------------------
-// R6: Allow Self-Role Switching Between User and Scheduler
-// ----------------------------------------------------
-console.log('\n--- Testing R6: Self-Role Switching & Security Rules ---');
-
-runEmpiricalTest('R6-1: firestore.rules permits owner self-role updates to user/scheduler while blocking admin elevation', () => {
-  const rulesCode = fs.readFileSync(path.join(path.resolve('.'), 'firestore.rules'), 'utf-8');
-  assert.ok(rulesCode.includes("request.resource.data.role == 'user'"), 'Missing user role permission in firestore.rules update');
-  assert.ok(rulesCode.includes("request.resource.data.role == 'scheduler'"), 'Missing scheduler role permission in firestore.rules update');
-
-  // Logic check simulating rule evaluation
-  const checkCanUpdateRole = (authUid: string, targetUserId: string, currentRole: string, newRole: string, isAdminUser: boolean) => {
-    if (!authUid) return false;
-    if (isAdminUser) return true;
-    const isOwner = authUid === targetUserId;
-    if (isOwner && (newRole === 'user' || newRole === 'scheduler' || newRole === currentRole)) {
-      return true;
-    }
-    return false;
-  };
-
-  assert.strictEqual(checkCanUpdateRole('u1', 'u1', 'user', 'scheduler', false), true, 'User should be able to switch to scheduler');
-  assert.strictEqual(checkCanUpdateRole('u1', 'u1', 'scheduler', 'user', false), true, 'Scheduler should be able to switch to user');
-  assert.strictEqual(checkCanUpdateRole('u1', 'u1', 'user', 'admin', false), false, 'Non-admin should NOT be able to self-elevate to admin');
-  assert.strictEqual(checkCanUpdateRole('u1', 'u2', 'user', 'scheduler', false), false, 'User should NOT be able to change another user role');
-  assert.strictEqual(checkCanUpdateRole('admin1', 'u2', 'user', 'admin', true), true, 'Admin should be able to change any user role');
-});
-
-runEmpiricalTest('R6-2: Navbar filters role dropdown to user and scheduler for non-admins', () => {
-  const navbarCode = fs.readFileSync(path.join(path.resolve('.'), 'src/components/Navbar.tsx'), 'utf-8');
-  assert.ok(navbarCode.includes('<option value="user" className="bg-slate-900 text-slate-200">User</option>'), 'User option missing');
-  assert.ok(navbarCode.includes('<option value="scheduler" className="bg-slate-900 text-slate-200">Scheduler</option>'), 'Scheduler option missing');
-  assert.ok(navbarCode.includes("user.role === 'admin' && (\n                      <option value=\"admin\""), 'Admin option should only show for existing admin');
-});
-
-runEmpiricalTest('R6-3: App.tsx handleRoleChange updates state array users and clears errors', () => {
-  const appCode = fs.readFileSync(path.join(path.resolve('.'), 'src/App.tsx'), 'utf-8');
-  assert.ok(appCode.includes('setUsers(prev => prev.map(u => u.id === currentUser.id ? { ...u, role: newRole } : u));'), 'users state update missing in handleRoleChange');
-  assert.ok(appCode.includes("setErrorMessage('');"), 'ErrorMessage clearing missing in handleRoleChange');
+// R6 was superseded by the admin-only role policy.
+runEmpiricalTest('Only the Admin console exposes role changes', () => {
+  const read = (name: string) => fs.readFileSync(path.resolve('src/components', name + '.tsx'), 'utf8');
+  assert.ok(!read('UserDashboard').includes('onRoleChange'));
+  assert.ok(read('AdminDashboard').includes('await updateUserRole(userId, role)'));
 });
 
 console.log('\n======================================================');

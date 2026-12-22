@@ -6,6 +6,7 @@ export default function BatchAssignModal({
   selectedDates,
   templates,
   users,
+  canAssign,
   isOpen,
   onClose,
   onAssign,
@@ -21,6 +22,9 @@ export default function BatchAssignModal({
   }, [selectedDates, isOpen]);
 
   if (!isOpen) return null;
+
+  const selectedTemplate = templates.find(t => t.id === selectedTemplateId);
+  const eligibleUsers = users.filter(u => selectedTemplate && canAssign(u.id, selectedTemplate));
 
   const handleAddDate = () => {
     if (!newDateInput) return;
@@ -167,7 +171,7 @@ export default function BatchAssignModal({
                 return (
                   <div
                     key={tpl.id}
-                    onClick={() => setSelectedTemplateId(tpl.id)}
+                    onClick={() => { setSelectedTemplateId(tpl.id); setSelectedUserId(''); }}
                     className={`p-3 rounded-xl border cursor-pointer transition-all flex items-center justify-between ${
                       isSelected
                         ? 'bg-indigo-500/20 border-indigo-400 text-white shadow-lg shadow-indigo-500/10 ring-1 ring-indigo-400'
@@ -206,8 +210,8 @@ export default function BatchAssignModal({
                 className="w-full text-xs rounded-xl border border-white/10 bg-slate-800 py-2.5 pl-9 pr-4 text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
                 id="batch-assign-user-select"
               >
-                <option value="">-- Assign to Scheduler / Unassigned --</option>
-                {users.map((u) => (
+                <option value="">-- Assign to myself --</option>
+                {eligibleUsers.map((u) => (
                   <option key={u.id} value={u.id} className="bg-slate-900">
                     {u.name} {u.isVirtual ? '(Virtual)' : ''}
                   </option>

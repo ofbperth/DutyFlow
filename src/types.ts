@@ -7,7 +7,7 @@ export interface User {
   name: string;
   email: string;
   role: Role;
-  // Server-enforced scheduler scope. Only admins may assign or change this value.
+  // Updated atomically with the current rotation.
   homeGroupId?: string;
   isVirtual: boolean;
   createdAt: string;
@@ -170,6 +170,7 @@ export interface FourWeekCalendarViewProps {
 }
 
 export interface DayInspectorPanelProps {
+  canEditAssignment?: (id: string) => boolean;
   selectedDate: string | null;
   assignments: ShiftAssignment[];
   users?: User[];
@@ -198,6 +199,7 @@ export interface TouchContextMenuProps {
 }
 
 export interface BatchAssignModalProps {
+  canAssign: (userId: string, template: ShiftTemplate) => boolean;
   selectedDates: string[];
   templates: ShiftTemplate[];
   users: User[];

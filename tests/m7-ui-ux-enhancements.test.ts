@@ -41,12 +41,12 @@ describe('Milestone 7: UI/UX Refactoring & Enhancements Unit Tests', () => {
     expect(isShiftInExportScope(crossGroupShift, template, 'current-user', 'group-home')).toBe(false);
   });
 
-  it('M7-RULES-01: self-promoted schedulers are limited to own-group shifts', () => {
-    const rules = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
+  it('M7-RULES-01: only admins grant roles and scheduler edits require an authorized group pair', () => {
+    const rules = fs.readFileSync(path.resolve('firestore.rules'), 'utf8').replace(/\r\n/g, '\n');
 
-    expect(rules.includes("affectedKeys().hasOnly(['role'])")).toBe(true);
-    expect(rules.includes('allow create, update: if isAdmin() || isOwnGroupShift(request.resource.data);')).toBe(true);
-    expect(rules.includes('allow delete: if isAdmin() || isOwnGroupShift(resource.data);')).toBe(true);
+    expect(rules.includes("affectedKeys().hasOnly(['role'])")).toBe(false);
+    expect(rules.includes('allow create: if isAdmin() || (isScheduler() && manages(request.resource.data)')).toBe(true);
+    expect(rules.includes('allow delete: if isAdmin() || (isScheduler() && manages(resource.data));')).toBe(true);
     expect(rules.includes('match /shiftTemplates/{templateId=**} {\n      allow read: if true;\n      allow write: if isAdmin();')).toBe(true);
     expect(rules.includes('match /config/{configId=**} {\n      allow read: if isAuthenticated();\n      allow write: if isAdmin();')).toBe(true);
     expect(rules.includes('match /doctorGroups/{groupId=**} {\n      allow read: if true;\n      allow write: if isAdmin();')).toBe(true);

@@ -1,5 +1,6 @@
 import { runner } from './test-framework.ts';
 import './personal-calendar.test.ts';
+import './roster-permissions.test.ts';
 import './tier1-feature-coverage.test.ts';
 import './tier2-boundary-corner-cases.test.ts';
 import './tier3-cross-feature-combinations.test.ts';

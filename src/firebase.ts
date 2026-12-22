@@ -1,3 +1,4 @@
+import { eligibleSwap, hasTradeConflict } from './rosterPermissions';
 import { initializeApp } from 'firebase/app';
 import { bangkokDate, expiredSnapshot, publishShift } from './personalCalendar';
 import {
@@ -110,33 +111,21 @@ export const fetchUserById = async (userId: string): Promise<User | null> => {
 };
 
 export const updateUserGroupAssignment = async (userId: string, periodId: string, groupId: string): Promise<void> => {
-  // Try to find if user already has an assignment for this period
   const q = query(collection(db, 'rotationAssignments'), where('periodId', '==', periodId), where('userId', '==', userId));
-  const snap = await getDocs(q);
-  
-  if (!snap.empty) {
-    // Update existing
-    const existingDoc = snap.docs[0];
-    await updateDoc(existingDoc.ref, { groupId });
-  } else {
-    // Create new
-    const newId = `rot-${userId}-${periodId}`;
-    const assignment: GroupRotationAssignment = {
-      id: newId,
-      periodId,
-      groupId,
-      userId,
-      displayOrder: 0
-    };
-    await setDoc(doc(db, 'rotationAssignments', newId), assignment);
+  const existing = (await getDocs(q)).docs[0];
+  if (existing) {
+    const batch = writeBatch(db);
+    batch.update(existing.ref, { groupId });
+    if (periodId === 'current') {
+      batch.update(doc(db, 'users', userId), { homeGroupId: groupId, rotationId: existing.id });
+    }
+    await batch.commit();
+    return;
   }
-
-  // Keep the immutable, rule-readable scheduler scope on the user's profile in
-  // sync with the active rotation. Firestore rules deliberately only let admins
-  // change this field, so a self-promoted scheduler cannot widen their scope.
-  if (periodId === 'current') {
-    await updateDoc(doc(db, 'users', userId), { homeGroupId: groupId });
-  }
+  await saveRotationAssignments([{
+    id: `rot-${userId}-${periodId}`,
+    userId, periodId, groupId, displayOrder: 0
+  }]);
 };
 
 export const syncUserHomeGroupScopes = async (
@@ -144,30 +133,27 @@ export const syncUserHomeGroupScopes = async (
   assignments: GroupRotationAssignment[],
   periodId: string
 ): Promise<User[]> => {
-  const groupByUserId = new Map(
-    assignments
-      .filter(assignment => assignment.periodId === periodId)
-      .map(assignment => [assignment.userId, assignment.groupId])
-  );
-
-  const scopedUsers = users.map(user => {
-    const homeGroupId = groupByUserId.get(user.id);
-    return homeGroupId && user.homeGroupId !== homeGroupId
-      ? { ...user, homeGroupId }
-      : user;
+  const byUser = new Map(assignments.filter(a => a.periodId === periodId).map(a => [a.userId, a]));
+  // Backfill old profiles only when their assignment still matches the loaded version.
+  await Promise.all(users.map(async user => {
+    const rotation = byUser.get(user.id);
+    if (!rotation || user.homeGroupId === rotation.groupId) return;
+    await runTransaction(db, async tx => {
+      const latest = await tx.get(doc(db, 'rotationAssignments', rotation.id));
+      if (latest.data()?.groupId === rotation.groupId && latest.data()?.userId === user.id) {
+        tx.update(doc(db, 'users', user.id), { homeGroupId: rotation.groupId, rotationId: rotation.id });
+      }
+    });
+  }));
+  return users.map(user => {
+    const rotation = byUser.get(user.id);
+    return rotation ? { ...user, homeGroupId: rotation.groupId } : user;
   });
-
-  await Promise.all(
-    scopedUsers
-      .filter((user, index) => user !== users[index])
-      .map(user => updateDoc(doc(db, 'users', user.id), { homeGroupId: user.homeGroupId }))
-  );
-
-  return scopedUsers;
 };
 
 export const saveUser = async (user: User): Promise<void> => {
-  await setDoc(doc(db, 'users', user.id), user);
+  await setDoc(doc(db, 'users', user.id), user, { merge: true });
+  if (auth.currentUser?.uid === user.id && user.role === 'user') return;
   // Auto-assign to 'unassigned' if no group assignment exists for 'current' period
   try {
     const assignments = await getRotationAssignments('current');
@@ -282,6 +268,33 @@ export const saveShiftSwap = async (swap: ShiftSwap): Promise<void> => {
   await setDoc(doc(db, 'shiftSwaps', swap.id), swap);
 };
 
+export async function resolveShiftSwap(id: string, viewer: string, action: 'approved' | 'rejected', templates: ShiftTemplate[]) {
+  const roster = action === 'approved' ? await fetchShifts() : [];
+  await runTransaction(db, async tx => {
+    const ref = doc(db, 'shiftSwaps', id);
+    const swap = (await tx.get(ref)).data() as ShiftSwap;
+    if (!swap || swap.status !== 'pending' || swap.targetUserId !== viewer) {
+      throw new Error('This request is no longer awaiting your response.');
+    }
+    if (action === 'rejected') {
+      tx.update(ref, { status: 'rejected' });
+      return;
+    }
+    const offeredRef = doc(db, 'shifts', swap.requestingShiftId);
+    const returnRef = swap.targetShiftId ? doc(db, 'shifts', swap.targetShiftId) : null;
+    const offered = (await tx.get(offeredRef)).data() as Shift;
+    const returned = returnRef ? (await tx.get(returnRef)).data() as Shift : undefined;
+    if (!eligibleSwap(swap, viewer, offered, returned)) throw new Error('The published shifts have changed. Request a new trade.');
+    if (hasTradeConflict(offered, viewer, swap.targetShiftId, roster, templates) ||
+        (returned && hasTradeConflict(returned, swap.requestingUserId, offered.id, roster, templates))) {
+      throw new Error('This trade would create overlapping shifts.');
+    }
+    tx.update(offeredRef, { userId: viewer, lastSwapId: id });
+    if (returnRef) tx.update(returnRef, { userId: swap.requestingUserId, lastSwapId: id });
+    tx.update(ref, { status: 'completed' });
+  });
+}
+
 export const deleteShiftSwap = async (id: string): Promise<void> => {
   await deleteDoc(doc(db, 'shiftSwaps', id));
 };
@@ -334,7 +347,7 @@ export const saveDoctorGroup = async (group: DoctorGroup): Promise<void> => {
 export const deleteDoctorGroup = async (id: string): Promise<void> => {
   const q = query(collection(db, 'rotationAssignments'), where('groupId', '==', id));
   const snap = await getDocs(q);
-  const promises = snap.docs.map(d => deleteDoc(d.ref));
+  const promises = snap.docs.map(d => deleteRotationAssignment(d.id));
   await Promise.all(promises);
   await deleteDoc(doc(db, 'doctorGroups', id));
 };
@@ -343,16 +356,32 @@ export const deleteDoctorGroup = async (id: string): Promise<void> => {
 export const getRotationAssignments = async (periodId: string): Promise<GroupRotationAssignment[]> => {
   const q = query(collection(db, 'rotationAssignments'), where('periodId', '==', periodId));
   const snap = await getDocs(q);
-  return snap.docs.map(d => ({ id: d.id, ...d.data() } as GroupRotationAssignment));
+  return snap.docs.map(d => ({ ...d.data(), id: d.id } as GroupRotationAssignment));
 };
 
 export const saveRotationAssignments = async (assignments: GroupRotationAssignment[]): Promise<void> => {
-  const promises = assignments.map(a => setDoc(doc(db, 'rotationAssignments', a.id), a));
-  await Promise.all(promises);
+  for (let i = 0; i < assignments.length; i += 200) {
+    const batch = writeBatch(db);
+    for (const a of assignments.slice(i, i + 200)) {
+      batch.set(doc(db, 'rotationAssignments', a.id), a, { merge: true });
+      if (a.periodId === 'current') {
+        batch.update(doc(db, 'users', a.userId), { homeGroupId: a.groupId, rotationId: a.id });
+      }
+    }
+    await batch.commit();
+  }
 };
 
 export const deleteRotationAssignment = async (id: string): Promise<void> => {
-  await deleteDoc(doc(db, 'rotationAssignments', id));
+  await runTransaction(db, async tx => {
+    const ref = doc(db, 'rotationAssignments', id);
+    const a = (await tx.get(ref)).data();
+    if (a?.periodId === 'current') {
+      const profile = doc(db, 'users', a.userId);
+      if ((await tx.get(profile)).exists()) tx.update(profile, { homeGroupId: 'unassigned', rotationId: deleteField() });
+    }
+    tx.delete(ref);
+  });
 };
 
 export const resetUserGroupAssignmentsForNewRotation = async (): Promise<void> => {
@@ -362,7 +391,7 @@ export const resetUserGroupAssignmentsForNewRotation = async (): Promise<void> =
   const promises = realUsers.map(async (u) => {
     const existing = assignments.find(a => a.userId === u.id);
     if (existing) {
-      await updateDoc(doc(db, 'rotationAssignments', existing.id), { groupId: 'unassigned' });
+      await saveRotationAssignments([{ ...existing, groupId: 'unassigned' }]);
     } else {
       await updateUserGroupAssignment(u.id, 'current', 'unassigned');
     }

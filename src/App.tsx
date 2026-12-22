@@ -21,7 +21,7 @@ import {
   updateUserRole,
   syncUserHomeGroupScopes
 } from './firebase';
-import { User, ShiftTemplate, Shift, Availability, ShiftSwap, Holiday, Role, SchedulePeriod, DoctorGroup, GroupRotationAssignment } from './types';
+import { User, ShiftTemplate, Shift, Availability, ShiftSwap, Holiday, SchedulePeriod, DoctorGroup, GroupRotationAssignment } from './types';
 
 import Navbar from './components/Navbar';
 import LoginView from './components/LoginView';
@@ -147,8 +147,7 @@ export default function App() {
           setActiveTab('calendar');
           setCurrentUser(profile);
 
-          // Seeding writes templates, groups, and config. It is admin-only;
-          // self-promoted schedulers may only manage shifts in their own group.
+          // Only admins may seed templates, groups and config.
           if (profile.role === 'admin') {
             await seedInitialData();
           }
@@ -256,24 +255,6 @@ export default function App() {
     }
   };
 
-  // Role Change handler
-  const handleRoleChange = async (newRole: Role) => {
-    if (!currentUser) return;
-    // Guard: only admins may set role to 'admin'
-    if (newRole === 'admin' && currentUser.role !== 'admin') return;
-    // Guard: ofbperth@gmail.com must always remain admin
-    if (currentUser.email?.toLowerCase() === 'ofbperth@gmail.com' && newRole !== 'admin') return;
-    try {
-      await updateUserRole(currentUser.id, newRole);
-      setCurrentUser({ ...currentUser, role: newRole });
-      setUsers(prev => prev.map(u => u.id === currentUser.id ? { ...u, role: newRole } : u));
-      setErrorMessage('');
-    } catch (err: any) {
-      console.error('Error updating role:', err);
-      setErrorMessage('Could not update user role.');
-    }
-  };
-
   // Render public Privacy and Terms pages directly if requested via URL, hash, or state
   if (publicPage === 'privacy') {
     return <PrivacyPolicyView onBack={handleBackFromPublicPage} />;
@@ -375,7 +356,6 @@ export default function App() {
         groups={groups}
         rotationAssignments={rotationAssignments}
         onRefresh={loadAllData}
-        onRoleChange={handleRoleChange}
         activeTab={activeTab}
         onOpenPrivacy={handleOpenPrivacy}
         onOpenTerms={handleOpenTerms}

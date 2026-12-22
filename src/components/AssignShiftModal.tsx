@@ -9,6 +9,7 @@ export interface AssignShiftModalProps {
   shiftTypeId: string | null;
   templates: ShiftTemplate[];
   users: User[];
+  canAssign: (userId: string, template: ShiftTemplate) => boolean;
   groups?: DoctorGroup[];
   rotationAssignments?: GroupRotationAssignment[];
   onAssign: (userId: string, dateStr: string, templateId: string) => Promise<void>;
@@ -21,6 +22,7 @@ export default function AssignShiftModal({
   shiftTypeId,
   templates,
   users,
+  canAssign,
   groups = [],
   rotationAssignments = [],
   onAssign
@@ -80,7 +82,7 @@ export default function AssignShiftModal({
     }
   };
 
-  const filteredUsers = users.filter(u =>
+  const filteredUsers = users.filter(u => currentTemplate && canAssign(u.id, currentTemplate)).filter(u =>
     u.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
     (u.email && u.email.toLowerCase().includes(searchQuery.toLowerCase()))
   );

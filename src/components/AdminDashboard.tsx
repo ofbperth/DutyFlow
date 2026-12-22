@@ -17,6 +17,7 @@ import {
 import { User, ShiftTemplate, Holiday, Role, SchedulePeriod, DoctorGroup, GroupRotationAssignment } from '../types';
 import {
   saveUser,
+  updateUserRole,
   saveShiftTemplate,
   saveHoliday,
   saveSchedulePeriod,
@@ -393,11 +394,7 @@ export default function AdminDashboard({
 
     setUpdatingUserId(userId);
     try {
-      const updated: User = {
-        ...targetUser,
-        role
-      };
-      await saveUser(updated);
+      await updateUserRole(userId, role);
       await onRefresh();
       triggerSuccess('User permissions updated.');
     } catch (err: any) {

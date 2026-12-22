@@ -18,7 +18,6 @@ import {
   CheckCircle2,
   CalendarCheck2,
   RefreshCw,
-  Shield,
   FileText,
   Scale,
   ShieldCheck,
@@ -36,8 +35,7 @@ import {
   deleteAvailability,
   saveShiftSwap,
   updateUserProfile,
-  saveUser,
-  saveShift,
+  resolveShiftSwap,
   updateUserGroupAssignment
 } from '../firebase';
 import { downloadICSFile, generateICalendarFeed, getICalFeedUrl, getGoogleCalendarSubscribeUrl, getWebcalSubscribeUrl } from '../icsCalendar';
@@ -54,7 +52,6 @@ interface UserDashboardProps {
   groups: DoctorGroup[];
   rotationAssignments: GroupRotationAssignment[];
   onRefresh: () => Promise<void>;
-  onRoleChange: (role: 'user' | 'scheduler' | 'admin') => void;
   activeTab?: string;
   onOpenPrivacy?: () => void;
   onOpenTerms?: () => void;
@@ -72,7 +69,6 @@ export default function UserDashboard({
   groups,
   rotationAssignments,
   onRefresh,
-  onRoleChange,
   activeTab = 'schedule',
   onOpenPrivacy,
   onOpenTerms
@@ -199,7 +195,7 @@ export default function UserDashboard({
   const myAssignment = rotationAssignments?.find(a => a.userId === currentUser.id);
   const myGroup = groups?.find(g => g.id === myAssignment?.groupId);
 
-  const isUnassigned = !myAssignment || myAssignment.groupId === 'unassigned' || myAssignment.groupId === '';
+  const isUnassigned = !myGroup || myAssignment?.groupId === 'unassigned';
 
   useEffect(() => {
     if (myAssignment && myAssignment.groupId !== 'unassigned') {
@@ -372,14 +368,16 @@ export default function UserDashboard({
   // Handle Request Shift Swap
   const handleRequestSwap = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedMyShiftId || !selectedTargetUserId) {
+    if (!myShifts.some(s => s.id === selectedMyShiftId && s.status === 'published') ||
+        !peerUsers.some(u => u.id === selectedTargetUserId) ||
+        (selectedTargetShiftId && !peerShifts.some(s => s.id === selectedTargetShiftId))) {
       triggerError('Please select one of your shifts and a target colleague.');
       return;
     }
 
     setIsRequestingSwap(true);
     try {
-      const swapId = `swap-${Date.now()}`;
+      const swapId = crypto.randomUUID();
       const newSwap: ShiftSwap = {
         id: swapId,
         requestingUserId: currentUser.id,
@@ -407,31 +405,7 @@ export default function UserDashboard({
   const handleResolveSwap = async (swap: ShiftSwap, action: 'approved' | 'rejected') => {
     setResolvingSwapId(swap.id);
     try {
-      // If approved, we need to swap the actual shifts in our database!
-      if (action === 'approved') {
-        const myShift = shifts.find(s => s.id === swap.requestingShiftId);
-        const peerShift = swap.targetShiftId ? shifts.find(s => s.id === swap.targetShiftId) : null;
-
-        if (myShift) {
-          // Swap assigned user
-          const peerId = swap.targetUserId;
-          const myId = swap.requestingUserId;
-
-          // Mutate and save
-          myShift.userId = peerId;
-          await saveShift(myShift);
-
-          if (peerShift) {
-            peerShift.userId = myId;
-            await saveShift(peerShift);
-          }
-        }
-        swap.status = 'completed';
-      } else {
-        swap.status = 'rejected';
-      }
-
-      await saveShiftSwap(swap);
+      await resolveShiftSwap(swap.id, currentUser.id, action, templates);
       await onRefresh();
       triggerSuccess(`Shift swap request ${action}.`);
     } catch (err: any) {
@@ -442,8 +416,8 @@ export default function UserDashboard({
   };
 
   // Filter shifts for target colleague
-  const peerUsers = users.filter(u => u.id !== currentUser.id);
-  const peerShifts = shifts.filter(s => s.userId === selectedTargetUserId);
+  const peerUsers = users.filter(u => u.id !== currentUser.id && !u.isVirtual);
+  const peerShifts = shifts.filter(s => s.userId === selectedTargetUserId && s.status === 'published');
 
   return (
     <div className="space-y-6 font-sans max-w-7xl mx-auto px-2 md:px-0 py-4" id="user-dashboard-root">
@@ -1088,9 +1062,9 @@ export default function UserDashboard({
                   .map(s => {
                     const requester = users.find(u => u.id === s.requestingUserId);
                     const reqShift = shifts.find(sh => sh.id === s.requestingShiftId);
-                    const reqTemp = reqShift ? templates.find(t => t.id === reqShift.templateId) : null;
+                    const reqTemp = reqShift?.snapshot ?? (reqShift ? templates.find(t => t.id === reqShift.templateId) : null);
                     const peerShift = s.targetShiftId ? shifts.find(sh => sh.id === s.targetShiftId) : null;
-                    const peerTemp = peerShift ? templates.find(t => t.id === peerShift.templateId) : null;
+                    const peerTemp = peerShift?.snapshot ?? (peerShift ? templates.find(t => t.id === peerShift.templateId) : null);
 
                     return (
                       <div key={s.id} className="py-3 border-b border-white/5 text-xs space-y-2">
@@ -1182,8 +1156,8 @@ export default function UserDashboard({
                     className="w-full text-xs rounded-xl border border-white/10 bg-white/5 p-2.5 text-white focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:outline-none"
                   >
                     <option value="" className="bg-slate-900">Select Shift</option>
-                    {myShifts.map(s => {
-                      const t = templates.find(x => x.id === s.templateId);
+                    {myShifts.filter(s => s.status === 'published').map(s => {
+                      const t = s.snapshot ?? templates.find(x => x.id === s.templateId);
                       return (
                         <option key={s.id} value={s.id} className="bg-slate-900">
                           {s.date} - {t?.name} ({t?.startTime} - {t?.endTime})
@@ -1220,7 +1194,7 @@ export default function UserDashboard({
                     >
                       <option value="" className="bg-slate-900">Choose Shift (Or leave blank to ask colleague to cover)</option>
                       {peerShifts.map(s => {
-                        const t = templates.find(x => x.id === s.templateId);
+                        const t = s.snapshot ?? templates.find(x => x.id === s.templateId);
                         return (
                           <option key={s.id} value={s.id} className="bg-slate-900">
                             {s.date} - {t?.name} ({t?.startTime} - {t?.endTime})
@@ -1288,6 +1262,9 @@ export default function UserDashboard({
                 Group Assignment
               </h2>
               <form onSubmit={handleUpdateProfileGroup} className="space-y-4">
+                {currentUser.role === 'scheduler' && (
+                  <p className="text-sm text-amber-200">Your scheduling permissions move to the selected group immediately.</p>
+                )}
                 <div>
                   <label className="block text-[10px] font-mono uppercase tracking-wider text-slate-400 mb-1">CURRENT ROTATION GROUP</label>
                   <select
@@ -1417,36 +1394,6 @@ export default function UserDashboard({
               </div>
             </div>
 
-
-            {/* Role Settings */}
-            <div className="glass border border-white/10 p-5 rounded-3xl md:col-span-2">
-              <h2 className="text-sm font-semibold text-white mb-4 border-b border-white/5 pb-3 flex items-center gap-2 font-display">
-                <Shield className="h-4 w-4 text-emerald-400" />
-                Role Settings
-              </h2>
-              <p className="text-xs text-slate-400 mb-4">
-                Change your own operational role. Switching to <strong className="text-slate-200">Scheduler</strong> gives you access to the Rotation Schedules assignment grid.
-              </p>
-              <div className="flex flex-wrap gap-3">
-                {(['user', 'scheduler'] as const).map(role => (
-                  <button
-                    key={role}
-                    onClick={() => onRoleChange(role)}
-                    className={`px-5 py-2.5 rounded-xl text-xs font-bold transition-colors capitalize focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:outline-none cursor-pointer ${
-                      currentUser.role === role
-                        ? role === 'scheduler'
-                          ? 'bg-emerald-500/20 border border-emerald-500/40 text-emerald-300'
-                          : 'bg-blue-500/20 border border-blue-500/40 text-blue-300'
-                        : 'bg-white/5 border border-white/10 text-slate-400 hover:bg-white/10 hover:text-white'
-                    }`}
-                  >
-                    {currentUser.role === role && <span className="mr-1">✓</span>}
-                    {role.charAt(0).toUpperCase() + role.slice(1)}
-                    {currentUser.role === role && <span className="ml-1.5 text-[9px] opacity-60">(current)</span>}
-                  </button>
-                ))}
-              </div>
-            </div>
 
             {/* Legal & Verification Card */}
             <div className="glass border border-white/10 p-5 rounded-3xl md:col-span-2 space-y-3" id="legal-verification-card">

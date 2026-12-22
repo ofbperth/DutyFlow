@@ -1,3 +1,4 @@
+import { canSchedule } from '../rosterPermissions';
 import { useMatrixWindow } from './MatrixControls';
 import React, { useState } from 'react';
 import {
@@ -118,7 +119,7 @@ export default function SchedulerDashboard({
   const handleSaveNote = async () => {
     if (!activeShiftMenu) return;
     if (!canManageShift(activeShiftMenu)) {
-      triggerStatus('Schedulers can only edit shifts in their own group.', 'error');
+      triggerStatus('This shift is outside your scheduling permissions.', 'error');
       return;
     }
     try {
@@ -221,7 +222,7 @@ export default function SchedulerDashboard({
     const temp = templates.find(t => t.id === templateId);
     const targetUser = userId || currentUser.id;
     if (!temp || !canManageAssignment(targetUser, temp)) {
-      triggerStatus('Schedulers can only assign their own group staff using their own group templates.', 'error');
+      triggerStatus('Choose a permitted staff and shift combination for your rotation.', 'error');
       return;
     }
 
@@ -280,8 +281,8 @@ export default function SchedulerDashboard({
           templateId: s.templateId,
           status: 'draft',
           assignedBy: currentUser.id,
-          notes: s.notes,
-          targetGroupId: s.targetGroupId
+          ...(s.notes !== undefined && { notes: s.notes }),
+          ...(s.targetGroupId !== undefined && { targetGroupId: s.targetGroupId })
         };
         return saveShift(newShift);
       });
@@ -316,7 +317,7 @@ export default function SchedulerDashboard({
   const assignShift = async (userId: string, dateStr: string, templateId: string, force = false) => {
     const selectedTemplate = templates.find(t => t.id === templateId);
     if (!selectedTemplate || !canManageAssignment(userId, selectedTemplate)) {
-      triggerStatus('Schedulers can only assign their own group staff using their own group templates.', 'error');
+      triggerStatus('Choose a permitted staff and shift combination for your rotation.', 'error');
       return;
     }
 
@@ -361,7 +362,7 @@ export default function SchedulerDashboard({
   // Remove shift
   const handleRemoveShift = async (shift: Shift) => {
     if (!canManageShift(shift)) {
-      triggerStatus('Schedulers can only remove shifts in their own group.', 'error');
+      triggerStatus('This shift is outside your scheduling permissions.', 'error');
       return;
     }
     setIsRemovingShiftId(shift.id);
@@ -491,32 +492,30 @@ export default function SchedulerDashboard({
   );
 
   const isUserUnassigned = unassignedUsers.some(u => u.id === currentUser.id);
-  const shouldShowUnassigned = !showOnlyInvolved || isUserUnassigned;
+  const shouldShowUnassigned = isAdmin && (!showOnlyInvolved || isUserUnassigned);
 
-  const myGroupId = currentUser.homeGroupId || rotationAssignments.find(a => a.userId === currentUser.id)?.groupId;
+  const rotationByUser = new Map(rotationAssignments.map(a => [a.userId, a.groupId]));
+  const myGroupId = rotationByUser.get(currentUser.id);
   const isGroupScopedScheduler = currentUser.role === 'scheduler';
-  const getShiftTargetGroupId = (shift: Shift) => shift.targetGroupId ?? templates.find(t => t.id === shift.templateId)?.groupId;
-  const canManageAssignment = (userId: string, template: ShiftTemplate) => {
-    if (currentUser.role === 'admin') return true;
-    if (!isGroupScopedScheduler || !myGroupId || template.groupId !== myGroupId) return false;
-    return rotationAssignments.find(assignment => assignment.userId === userId)?.groupId === myGroupId;
-  };
+  const canManageAssignment = (userId: string, template: ShiftTemplate) =>
+    isAdmin || (isGroupScopedScheduler && canSchedule(myGroupId, rotationByUser.get(userId), template.groupId));
   const canManageShift = (shift: Shift) => {
-    if (currentUser.role === 'admin') return true;
-    if (!isGroupScopedScheduler || !myGroupId || getShiftTargetGroupId(shift) !== myGroupId) return false;
-    return rotationAssignments.find(assignment => assignment.userId === shift.userId)?.groupId === myGroupId;
+    if (isAdmin) return true;
+    const template = templates.find(t => t.id === shift.templateId);
+    return !!template && (shift.targetGroupId ?? template.groupId) === template.groupId &&
+      canManageAssignment(shift.userId, template);
   };
   const schedulableUsers = isGroupScopedScheduler
-    ? users.filter(user => rotationAssignments.find(assignment => assignment.userId === user.id)?.groupId === myGroupId)
+    ? users.filter(user => canSchedule(myGroupId, rotationByUser.get(user.id), myGroupId))
     : users;
-
-  const displayedGroupsWithUsers = groupsWithUsers.filter(g =>
-    (!showOnlyInvolved || myInvolvedGroupIds.has(g.group.id)) &&
-    (!isGroupScopedScheduler || g.group.id === myGroupId)
-  );
+  const displayedGroupsWithUsers = isGroupScopedScheduler
+    ? groups.filter(g => g.id === myGroupId).map(group => ({ group, users: schedulableUsers }))
+    : groupsWithUsers.filter(g => !showOnlyInvolved || myInvolvedGroupIds.has(g.group.id));
 
   let filteredDoctors: User[] = [];
-  if (myGroupId) {
+  if (isGroupScopedScheduler) {
+    filteredDoctors = schedulableUsers;
+  } else if (myGroupId) {
     const homeUsers = users.filter(u => {
       const assignment = rotationAssignments.find(a => a.userId === u.id);
       return assignment && assignment.groupId === myGroupId;
@@ -536,7 +535,7 @@ export default function SchedulerDashboard({
       });
     });
 
-    const combined = isGroupScopedScheduler ? homeUsers : [...homeUsers, ...outerUsers];
+    const combined = [...homeUsers, ...outerUsers];
     filteredDoctors = combined.filter((u, index, self) => self.findIndex(x => x.id === u.id) === index);
   } else {
     const groupDoctors = displayedGroupsWithUsers.flatMap(g => g.users);
@@ -546,7 +545,7 @@ export default function SchedulerDashboard({
 
   const filteredTemplates = templates.filter(t => {
     if (!myGroupId) return !isGroupScopedScheduler;
-    if (isGroupScopedScheduler) return t.groupId === myGroupId;
+    if (isGroupScopedScheduler) return canSchedule(myGroupId, myGroupId, t.groupId);
     const allowedGroupIds = getAllowedTargetGroupIdsForHomeGroup(myGroupId, groups);
 
     const isAllowedForGroup =
@@ -651,7 +650,7 @@ export default function SchedulerDashboard({
                 const isCrossGroupShift = targetGroupId && targetGroupId !== 'group-universal' && targetGroupId !== 'group-pooled' && userHomeGroup && targetGroupId !== userHomeGroup.id;
                 return (
                   <button type="button"
-                    onClick={() => handleOpenShiftMenu(shift)}
+                    onClick={() => canManageShift(shift) ? handleOpenShiftMenu(shift) : setSelectedDate(dateStr)}
                     aria-label={`${u.name}, ${temp?.name || 'Shift'}, ${dateStr}`}
                     className="duty-shift-card group relative rounded-lg p-2 text-left transition-colors hover:brightness-110 hover:border-white/40 cursor-pointer shadow-sm border flex flex-col justify-between"
                     style={{ backgroundColor: (temp?.color || '#333') + '20', borderColor: temp?.color || '#555', color: '#fff' }}
@@ -738,7 +737,7 @@ export default function SchedulerDashboard({
           </div>
 
           {/* Toggle Involved Groups Button */}
-          <button
+          {isAdmin && <button
             type="button"
             onClick={() => setShowOnlyInvolved(!showOnlyInvolved)}
             className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:outline-none ${
@@ -755,7 +754,7 @@ export default function SchedulerDashboard({
                 ✓ Active
               </span>
             )}
-          </button>
+          </button>}
         </div>
 
         {/* Action Buttons & View Switcher */}
@@ -1120,7 +1119,7 @@ export default function SchedulerDashboard({
                         <td colSpan={matrix.visibleDates.length + 1} className="p-4 text-center border-b border-white/5 bg-white/[0.02]">
                           <div className="flex flex-col items-center justify-center gap-2 py-2">
                             <span className="text-xs text-slate-400">No doctors assigned to this group yet</span>
-                            {!group.isUniversal && (
+                            {isAdmin && !group.isUniversal && (
                               <button
                                 onClick={() => setAddingToGroupId(addingToGroupId === group.id ? null : group.id)}
                                 className="text-[10px] font-bold text-blue-400 bg-blue-500/10 hover:bg-blue-500/20 px-3 py-1.5 rounded-lg border border-blue-500/20 transition-colors"
@@ -1272,6 +1271,7 @@ export default function SchedulerDashboard({
               {templates.filter(t => {
                 const userAssignment = rotationAssignments.find(a => a.userId === assigningCell.userId);
                 const userGroupId = userAssignment?.groupId;
+                if (isGroupScopedScheduler) return canManageAssignment(assigningCell.userId, t);
                 if (!userGroupId) return true;
                 
                 const allowedGroupIds = getAllowedTargetGroupIdsForHomeGroup(userGroupId, groups);
@@ -1478,6 +1478,7 @@ export default function SchedulerDashboard({
       {/* Day Inspector Panel */}
       <DayInspectorPanel
         selectedDate={selectedDate}
+        canEditAssignment={id => shifts.some(s => s.id === id && canManageShift(s))}
         assignments={shifts.map(s => {
           const user = users.find(u => u.id === s.userId);
           const template = templates.find(t => t.id === s.templateId);
@@ -1522,7 +1523,7 @@ export default function SchedulerDashboard({
               triggerStatus(err.message || 'Failed to update note', 'error');
             }
           } else if (targetShift) {
-            triggerStatus('Schedulers can only edit shifts in their own group.', 'error');
+            triggerStatus('This shift is outside your scheduling permissions.', 'error');
           }
         }}
         onRemoveAssignment={async (assignmentId) => {
@@ -1536,7 +1537,7 @@ export default function SchedulerDashboard({
               triggerStatus(err.message || 'Failed to remove assignment', 'error');
             }
           } else if (targetShift) {
-            triggerStatus('Schedulers can only remove shifts in their own group.', 'error');
+            triggerStatus('This shift is outside your scheduling permissions.', 'error');
           }
         }}
       />
@@ -1549,6 +1550,7 @@ export default function SchedulerDashboard({
         shiftTypeId={assignModalData?.shiftTypeId || null}
         templates={filteredTemplates}
         users={schedulableUsers}
+        canAssign={canManageAssignment}
         groups={groups}
         rotationAssignments={rotationAssignments}
         onAssign={async (userId, dateStr, templateId) => {
@@ -1561,6 +1563,7 @@ export default function SchedulerDashboard({
         selectedDates={selectedDates}
         templates={filteredTemplates}
         users={schedulableUsers}
+        canAssign={canManageAssignment}
         isOpen={showBatchModal}
         onClose={() => setShowBatchModal(false)}
         onAssign={handleBatchAssignShifts}
