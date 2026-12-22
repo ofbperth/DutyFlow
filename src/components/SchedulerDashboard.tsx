@@ -25,7 +25,7 @@ import BatchAssignModal from './BatchAssignModal';
 import DayInspectorPanel from './DayInspectorPanel';
 import AssignShiftModal from './AssignShiftModal';
 import { exportScheduleToPDF } from '../utils/pdfExport';
-import { saveShift, deleteShift, checkDoubleShift, saveDoctorGroup, deleteDoctorGroup, updateUserGroupAssignment } from '../firebase';
+import { publishDraft, saveShift, deleteShift, checkDoubleShift, saveDoctorGroup, deleteDoctorGroup, updateUserGroupAssignment } from '../firebase';
 
 interface SchedulerDashboardProps {
   currentUser: User;
@@ -409,13 +409,14 @@ export default function SchedulerDashboard({
 
     setIsPublishing(true);
     try {
-      const promises = draftShifts.map(shift => {
-        shift.status = 'published';
-        return saveShift(shift);
-      });
-      await Promise.all(promises);
+      const results = await Promise.allSettled(draftShifts.map(publishDraft));
 
       await onRefresh();
+      const failed = results.filter(result => result.status === 'rejected');
+      if (failed.length) {
+        triggerStatus(`${failed.length} shifts failed to publish. ${failed[0].reason?.message || 'Check the remaining drafts.'}`, 'error');
+        return;
+      }
       triggerStatus(`Successfully published ${draftShifts.length} shifts!`);
     } catch (err: any) {
       triggerStatus(err.message || 'Failed to publish shifts', 'error');

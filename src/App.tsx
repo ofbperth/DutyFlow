@@ -9,6 +9,7 @@ import {
   saveUser,
   fetchShiftTemplates,
   fetchShifts,
+  purgeExpiredSnapshots,
   fetchAvailabilities,
   fetchShiftSwaps,
   fetchHolidays,
@@ -31,6 +32,7 @@ import { RefreshCw, AlertCircle, Sparkles, Layers } from 'lucide-react';
 // Workspaces are mutually exclusive. Loading them on demand keeps the first
 // authenticated bundle focused on shell, auth, and the selected workspace.
 const AdminDashboard = lazy(() => import('./components/AdminDashboard'));
+const PersonalCalendar = lazy(() => import('./components/PersonalCalendar'));
 const SchedulerDashboard = lazy(() => import('./components/SchedulerDashboard'));
 const UserDashboard = lazy(() => import('./components/UserDashboard'));
 const PooledShiftsDashboard = lazy(() => import('./components/PooledShiftsDashboard'));
@@ -107,7 +109,7 @@ export default function App() {
 
 
   // UI state
-  const [activeTab, setActiveTab] = useState<string>('schedule');
+  const [activeTab, setActiveTab] = useState<string>('calendar');
   const [isDataLoading, setIsDataLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [infoMessage, setInfoMessage] = useState('');
@@ -142,6 +144,7 @@ export default function App() {
           }
 
           // Set current user FIRST so the app can render even if seeding fails
+          setActiveTab('calendar');
           setCurrentUser(profile);
 
           // Seeding writes templates, groups, and config. It is admin-only;
@@ -203,6 +206,14 @@ export default function App() {
       }
 
       setErrorMessage('');
+      if (viewer?.role === 'admin') {
+        try {
+          await purgeExpiredSnapshots(s);
+        } catch (error) {
+          console.error('Snapshot cleanup failed', error);
+          setErrorMessage('Expired snapshot cleanup failed. It will retry at the next admin sign-in.');
+        }
+      }
 
     } catch (err: any) {
       console.error('Error loading Firestore collections:', err);
@@ -300,6 +311,10 @@ export default function App() {
 
   // Navigation tab configurations based on user permissions
   const renderDashboard = () => {
+    if (activeTab === 'calendar') {
+      return <PersonalCalendar key={currentUser.id} userId={currentUser.id}
+        shifts={shifts} templates={templates} groups={groups} />;
+    }
     if (activeTab === 'admin' && currentUser.role === 'admin') {
       return (
         <AdminDashboard

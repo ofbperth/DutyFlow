@@ -26,6 +26,13 @@ export interface ShiftTemplate {
 export type ShiftStatus = 'draft' | 'published';
 
 export interface Shift {
+  snapshot?: {
+    name: string;
+    startTime: string;
+    endTime: string;
+    color: string;
+    group: string;
+  };
   id: string;
   userId: string; // real or virtual
   date: string; // YYYY-MM-DD

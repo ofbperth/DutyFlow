@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import Wordmark from './Wordmark';
-import { ArrowRightLeft, Calendar, Clock, Layers, Settings, Shield, UserRound } from 'lucide-react';
+import { ArrowRightLeft, Calendar, CalendarDays, Clock, Layers, Settings, Shield, UserRound } from 'lucide-react';
 import { User } from '../types';
 
 interface NavbarProps {
@@ -13,6 +13,7 @@ interface NavbarProps {
 }
 
 const destinations = [
+  { id: 'calendar', label: 'Calendar', icon: CalendarDays },
   { id: 'schedule', label: 'Schedule', icon: Calendar },
   { id: 'pooled', label: 'Pooled', icon: Layers },
   { id: 'availability', label: 'Availability', icon: Clock },
@@ -30,14 +31,14 @@ export default function Navbar({ user, onLogout, activeTab, setActiveTab, onOpen
   return (
     <header id="main-nav" className="sticky top-0 z-40 border-b border-slate-800 bg-slate-950">
       <div className="mx-auto grid max-w-screen-2xl grid-cols-[1fr_auto] items-center gap-x-3 px-3 py-2 sm:px-6 lg:grid-cols-[auto_1fr_auto]">
-        <button type="button" className="flex min-h-10 items-center gap-2 justify-self-start text-base font-bold" onClick={() => setActiveTab('schedule')}>
+        <button type="button" className="flex min-h-10 items-center gap-2 justify-self-start text-base font-bold" onClick={() => setActiveTab('calendar')}>
           <span className="text-lg"><Wordmark /></span>
         </button>
         {user && (
-          <nav aria-label="Main navigation" className="col-span-2 row-start-2 grid grid-cols-4 gap-1 lg:col-span-1 lg:col-start-2 lg:row-start-1 lg:flex lg:justify-center">
+          <nav aria-label="Main navigation" className="col-span-2 row-start-2 grid grid-cols-5 gap-0.5 lg:col-span-1 lg:col-start-2 lg:row-start-1 lg:flex lg:justify-center">
             {destinations.map(({ id, label, icon: Icon }) => (
               <button key={id} type="button" id={`tab-${id}-btn`} aria-current={activeTab === id ? 'page' : undefined}
-                className="duty-nav-link" onClick={() => setActiveTab(id)}>
+                className="duty-nav-link max-lg:flex-col max-lg:gap-0.5 max-lg:px-0 max-lg:py-1 max-lg:text-[11px] max-[360px]:text-[10px]" onClick={() => setActiveTab(id)}>
                 <Icon size={16} aria-hidden="true" />
                 {label}
               </button>

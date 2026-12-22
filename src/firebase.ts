@@ -1,4 +1,5 @@
 import { initializeApp } from 'firebase/app';
+import { bangkokDate, expiredSnapshot, publishShift } from './personalCalendar';
 import {
   getAuth,
   signInWithPopup,
@@ -19,6 +20,8 @@ import {
   addDoc,
   updateDoc,
   deleteDoc,
+  deleteField,
+  runTransaction,
   writeBatch,
   query,
   where,
@@ -206,12 +209,46 @@ export const deleteShiftTemplate = async (id: string): Promise<void> => {
 // Shifts
 export const fetchShifts = async (): Promise<Shift[]> => {
   const snap = await getDocs(collection(db, 'shifts'));
-  return snap.docs.map(d => ({ id: d.id, ...d.data() } as Shift));
+  return snap.docs.map(d => ({ ...d.data(), id: d.id } as Shift));
 };
 
 export const saveShift = async (shift: Shift): Promise<void> => {
-  await setDoc(doc(db, 'shifts', shift.id), shift);
+  const record = { ...shift };
+  if (record.status === 'draft' || expiredSnapshot(record, bangkokDate())) delete record.snapshot;
+  await setDoc(doc(db, 'shifts', shift.id), record);
 };
+
+// Read the current draft and its template together so a stale tab cannot overwrite a publication.
+export async function publishDraft(draft: Shift) {
+  const ref = doc(db, 'shifts', draft.id);
+  await runTransaction(db, async tx => {
+    const source = await tx.get(ref);
+    if (!source.exists()) throw new Error('Shift no longer exists. Refresh and try again.');
+    const shift = source.data() as Shift;
+    if (shift.status !== 'draft' || shift.date !== draft.date || shift.userId !== draft.userId ||
+        shift.templateId !== draft.templateId || shift.targetGroupId !== draft.targetGroupId) {
+      throw new Error('Shift changed since review. Check the updated schedule.');
+    }
+    const template = (await tx.get(doc(db, 'shiftTemplates', shift.templateId))).data() as ShiftTemplate;
+    const groupId = shift.targetGroupId || template?.groupId;
+    const group = groupId && (await tx.get(doc(db, 'doctorGroups', groupId))).data();
+    const published = publishShift(shift, template && { ...template, id: shift.templateId },
+      group ? [{ ...group, id: groupId } as DoctorGroup] : [], bangkokDate());
+    tx.update(ref, { status: 'published', snapshot: published.snapshot ?? deleteField() });
+  });
+}
+
+export async function purgeExpiredSnapshots(shifts: Shift[]) {
+  const today = bangkokDate();
+  const expired = shifts.filter(s => expiredSnapshot(s, today));
+  for (let i = 0; i < expired.length; i += 400) {
+    const batch = writeBatch(db);
+    for (const shift of expired.slice(i, i + 400)) {
+      batch.update(doc(db, 'shifts', shift.id), { snapshot: deleteField() });
+    }
+    await batch.commit();
+  }
+}
 
 export const deleteShift = async (id: string): Promise<void> => {
   await deleteDoc(doc(db, 'shifts', id));
@@ -555,8 +592,9 @@ export const seedInitialData = async () => {
             notes: 'Scheduled On-Call Shift'
           });
         });
+        const groups = await getDoctorGroups();
         for (const s of sampleShifts) {
-          await saveShift(s);
+          await saveShift(publishShift(s, templates.find(t => t.id === s.templateId)!, groups, bangkokDate()));
         }
       }
     }
