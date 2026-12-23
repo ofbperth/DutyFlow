@@ -62,7 +62,7 @@ describe('Challenger 2 Empirical Verification: Milestone 7 Edge Cases', () => {
       const admin: User = { ...mockCurrentUser, id: 'admin', name: 'Test Admin', role: 'admin' };
       const [icuTemplate, erTemplate] = mockTemplates;
       const generalTemplate: ShiftTemplate = {
-        ...icuTemplate, id: 'temp-group-weekday', groupId: 'group-universal'
+        ...icuTemplate, id: 'temp-group-weekday', name: 'Weekday', groupId: 'group-universal'
       };
       const publishedShift: Shift = {
         id: 'icu', date: mockPeriod.startDate, templateId: icuTemplate.id,
@@ -94,17 +94,13 @@ describe('Challenger 2 Empirical Verification: Milestone 7 Edge Cases', () => {
         };
         exportScheduleToPDF(params);
         const content = pdf?.output() ?? '';
-        expect(content.includes('(DutyFlow: ICU Group Duty Schedule)')).toBe(true);
-        expect(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(day => content.indexOf(`(${day})`))
-          .every((position, index, positions) => position >= 0 && (index === 0 || position > positions[index - 1])))
-          .toBe(true);
-        expect(content.includes('(1 Aug)')).toBe(true);
-        expect(content.includes('(2 Aug)')).toBe(true);
-        expect(content.includes('(Dr. Alice Smith)')).toBe(true);
-        expect(content.includes('(Dr. Other User)')).toBe(true);
-        expect(content.match(/\(WD\)/g)?.length).toBe(2);
-        expect(content.match(/\(M\)/g)?.length).toBe(1);
-        expect(content.match(/\(M\*\)/g)?.length).toBe(1);
+        expect(pdf?.getNumberOfPages()).toBe(1);
+        expect(content.includes('(DutyFlow  /  ICU Group  /  August 2026 Block)')).toBe(true);
+        expect(content.match(/\(ICU Morning\)/g)?.length).toBe(2);
+        expect(content.match(/\(Weekday\)/g)?.length).toBe(2);
+        expect(content.match(/\(Dr. Alice Smith\)/g)?.length).toBe(3);
+        expect(content.match(/\(Dr. Other User\*\)/g)?.length).toBe(1);
+        expect(content.includes('(ER Morning)')).toBe(false);
         expect(content.includes('(Test Admin)')).toBe(false);
       } finally {
         jsPDF.API.events.pop();
@@ -186,9 +182,11 @@ describe('Challenger 2 Empirical Verification: Milestone 7 Edge Cases', () => {
           save: false
         });
         const content = pdf?.output() ?? '';
-        expect(pdf?.getNumberOfPages()).toBe(3);
-        expect(content.match(/\(M\)/g)?.length).toBe(shifts.length);
-        expect(content.includes('(Doctor Number 60)')).toBe(true);
+        expect(pdf?.getNumberOfPages()).toBe(2);
+        expect(content.match(/\(ICU Morning\)/g)?.length).toBe(3);
+        for (const user of largeUserSet) {
+          expect(content.split(`(${user.name})`).length).toBe(2);
+        }
       } finally {
         jsPDF.API.events.pop();
       }

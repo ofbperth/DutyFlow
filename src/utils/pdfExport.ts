@@ -78,37 +78,160 @@ export const isShiftInExportScope = (
   return permittedCrossGroups.includes(effectiveTargetGroupId);
 };
 
-// Use browser font shaping for Thai and other scripts Helvetica cannot render.
-const drawCalendarText = (doc: jsPDF, text: string, x: number, y: number, maxWidth: number) => {
+// Keep Latin text searchable. Use browser shaping for Thai vowels and tone marks.
+const drawText = (doc: jsPDF, text: string, x: number, y: number, width: number, center = false) => {
   const canvas = /[^\x20-\x7E]/.test(text) && typeof document !== 'undefined'
-    ? document.createElement('canvas')
-    : null;
-  const context = canvas?.getContext('2d');
-  if (canvas && context) {
-    const pixelsPerMm = 12;
-    const fontSize = doc.getFontSize() * 25.4 / 72 * pixelsPerMm;
-    const font = `${doc.getFont().fontStyle === 'bold' ? 'bold ' : ''}${fontSize}px Tahoma, "Noto Sans Thai", sans-serif`;
-    const baseline = Math.ceil(fontSize * 1.3);
-    context.font = font;
-    canvas.width = Math.min(Math.ceil(context.measureText(text).width) + 2, Math.floor(maxWidth * pixelsPerMm));
-    canvas.height = Math.ceil(fontSize * 1.8);
-    context.font = font;
-    context.fillStyle = doc.getTextColor();
-    context.fillText(text, 1, baseline, canvas.width - 2);
-    doc.addImage(canvas, 'PNG', x, y - baseline / pixelsPerMm, canvas.width / pixelsPerMm, canvas.height / pixelsPerMm, undefined, 'FAST');
+    ? document.createElement('canvas') : null;
+  const ctx = canvas?.getContext('2d');
+  if (canvas && ctx) {
+    const scale = 16;
+    const size = doc.getFontSize() * 25.4 / 72 * scale;
+    const font = `${doc.getFont().fontStyle === 'bold' ? 'bold ' : ''}${size}px Tahoma, "Noto Sans Thai", sans-serif`;
+    ctx.font = font;
+    canvas.width = Math.ceil(ctx.measureText(text).width) + 8;
+    canvas.height = Math.ceil(size * 2);
+    ctx.font = font;
+    ctx.fillStyle = doc.getTextColor();
+    ctx.fillText(text, 4, size * 1.3);
+    const w = Math.min(width, canvas.width / scale);
+    doc.addImage(canvas, 'PNG', x + (center ? (width - w) / 2 : 0), y - size * 1.3 / scale,
+      w, canvas.height / scale, undefined, 'FAST');
     return;
   }
-
   const printable = text.replace(/[^\x20-\x7E]/g, '?');
-  const width = doc.getTextWidth(printable);
-  if (width > maxWidth) {
-    doc.saveGraphicsState();
-    doc.text(printable, x, y, { horizontalScale: maxWidth / width });
-    doc.restoreGraphicsState();
-    return;
-  }
-  doc.text(printable, x, y);
+  const natural = doc.getTextWidth(printable);
+  doc.text(printable, x + (center ? Math.max(0, width - natural) / 2 : 0), y,
+    { horizontalScale: Math.min(1, width / natural) });
 };
+
+type Duty = { name: string; label: string };
+
+function drawDailyRoster(doc: jsPDF, group: string, period: string, dates: string[], duties: Map<string, Duty[]>) {
+  const ink = '#13273E', blue = '#234A94', gray = '#41536A', rule = '#BECBD5';
+  const labels = [...new Set([...duties.values()].flat().map(entry => entry.label))];
+  const order = ['เช้า', 'บ่าย', 'ดึก', 'เวรวันธรรมดา', 'เวรวันหยุด'];
+  const rank = (label: string) => order.includes(label) ? order.indexOf(label) : order.length;
+  labels.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b, 'th'));
+  // Keep columns wide enough to read even for groups with many custom templates.
+  const combined = labels.length > 3;
+  const columns = combined ? ['กะ / ผู้เข้าเวร'] : labels.length ? labels : ['ผู้เข้าเวร'];
+  const tableWidth = 135.5, dateWidth = 33.5, colWidth = (tableWidth - dateWidth) / columns.length;
+  const day = new Intl.DateTimeFormat('th-TH', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+  const weekday = ['อา.', 'จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.'];
+  const asDate = (iso: string) => new Date(iso + 'T00:00:00Z');
+  const font = (size: number, color = ink, bold = true) => {
+    doc.setFont('helvetica', bold ? 'bold' : 'normal');
+    doc.setFontSize(size);
+    doc.setTextColor(color);
+  };
+  const box = (x: number, y: number, w: number, h: number, color: string) => {
+    doc.setFillColor(color);
+    doc.rect(x, y, w, h, 'F');
+  };
+  const range = (first: string, last: string) => day.formatRange(asDate(first), asDate(last));
+  const fullRange = dates.length ? new Intl.DateTimeFormat('th-TH', {
+    dateStyle: 'medium', timeZone: 'UTC'
+  }).formatRange(asDate(dates[0]), asDate(dates[dates.length - 1])) : '';
+  const pageHeader = () => {
+    box(10, 9, 2, 16, blue);
+    font(11, blue);
+    drawText(doc, `DutyFlow  /  ${group}  /  ${period}`, 16, 14, 175);
+    font(21);
+    drawText(doc, 'รายชื่อผู้เข้าเวรแยกตามกะ', 16, 24, 175);
+    font(15);
+    drawText(doc, fullRange, 194, 22, 93, true);
+    box(10, 191, 277, .3, rule);
+    font(10, gray);
+    drawText(doc, '* เวรข้ามกลุ่ม     /     พื้นสีฟ้าแสดงวันเสาร์และอาทิตย์', 10, 199, 165);
+    doc.text(`DutyFlow     /     ${new Date().toLocaleDateString('en-GB')}     /     ${doc.getNumberOfPages()}`, 287, 199, { align: 'right' });
+  };
+
+  // Wrap long names at spaces first, then at grapheme boundaries for unspaced Thai.
+  const ctx = typeof document !== 'undefined' ? document.createElement('canvas').getContext('2d') : null;
+  if (ctx) ctx.font = '48px Tahoma, "Noto Sans Thai", sans-serif';
+  const segments = new Intl.Segmenter('th', { granularity: 'grapheme' });
+  const wrap = (name: string) => {
+    font(12, ink, false);
+    const measure = (value: string) => ctx && /[^ -~]/.test(name)
+      ? ctx.measureText(value).width * 25.4 / 288 : doc.getTextWidth(value);
+    const lines: string[] = [];
+    let line = '';
+    for (const { segment } of segments.segment(name)) {
+      if (line && measure(line + segment) > colWidth - 3) {
+        const cut = line.lastIndexOf(' ');
+        const split = cut > 0 && segment !== ' ' ? cut : line.length;
+        lines.push(line.slice(0, split));
+        line = line.slice(split).trimStart();
+      }
+      line = (line + segment).trimStart();
+    }
+    if (line) lines.push(line);
+    return lines;
+  };
+
+  type Row = { date: string; cells: string[][]; height: number; continued: boolean };
+  const rowsByDate: Row[] = [];
+  for (const date of dates) {
+    const entries = duties.get(date) ?? [];
+    const cells = columns.map(label => entries.filter(e => combined || e.label === label)
+      .flatMap(e => wrap(combined ? `${e.label} / ${e.name}` : e.name)));
+    const count = Math.max(1, ...cells.map(cell => cell.length));
+    // A 136 mm panel holds at most 22 lines with 6 mm leading.
+    for (let offset = 0; offset < count; offset += 22) {
+      const height = 2 + Math.min(22, count - offset) * 6;
+      rowsByDate.push({ date, cells: cells.map(c => c.slice(offset, offset + 22)), height, continued: offset > 0 });
+    }
+  }
+  const panels: Row[][] = [];
+  for (const row of rowsByDate) {
+    const panel = panels.at(-1);
+    if (!panel || panel.length === 14 || panel.reduce((h, r) => h + r.height, row.height) > 136) {
+      panels.push([row]);
+    } else {
+      panel.push(row);
+    }
+  }
+  if (!panels.length) panels.push([]);
+  // Spend spare height on padding without shrinking the type on busy days.
+  for (const panel of panels) {
+    const spare = 136 - panel.reduce((h, row) => h + row.height, 0);
+    const padding = Math.min(1.7, spare / Math.max(1, panel.length));
+    for (const row of panel) row.height += padding;
+  }
+  panels.forEach((rows, index) => {
+    if (index % 2 === 0) {
+      if (index) doc.addPage();
+      pageHeader();
+    }
+    const x = index % 2 ? 151.5 : 10;
+    font(13, blue);
+    if (rows.length) drawText(doc, range(rows[0].date, rows[rows.length - 1].date), x, 35, tableWidth);
+    box(x, 40, tableWidth, 11, blue);
+    font(12, '#ffffff');
+    drawText(doc, 'วันที่', x, 47, dateWidth, true);
+    columns.forEach((label, i) => drawText(doc, label, x + dateWidth + i * colWidth + 1, 47, colWidth - 2, true));
+    let y = 51;
+    for (const { date, cells, height, continued } of rows) {
+      const d = asDate(date), dow = d.getUTCDay();
+      const weekend = dow === 0 || dow === 6;
+      if (weekend) box(x, y, tableWidth, height, '#E5EFFD');
+      box(x, y + height - .25, tableWidth, .25, rule);
+      if (dow === 0 && y > 51) box(x, y, tableWidth, .45, blue);
+      const baseline = y + 5.3 + (height - 2) % 6 / 2;
+      font(10, weekend ? blue : gray);
+      drawText(doc, continued ? 'ต่อ' : weekday[dow], x + 1, baseline, 9, true);
+      font(11.5);
+      drawText(doc, day.format(d), x + 11, baseline, dateWidth - 12);
+      font(12, ink, false);
+      cells.forEach((lines, i) => {
+        const left = x + dateWidth + i * colWidth;
+        box(left, y, .25, height, rule);
+        lines.forEach((line, j) => drawText(doc, line, left + 1.5, baseline + j * 6, colWidth - 3, true));
+      });
+      y += height;
+    }
+  });
+}
 
 /**
  * Exports the selected group for an admin, or the viewer's scoped schedule.
@@ -127,7 +250,6 @@ export const exportScheduleToPDF = ({
 }: ExportPDFParams): void => {
   const periodId = schedulePeriod?.id || 'current';
   const periodTitle = schedulePeriod?.title || 'Schedule Period';
-  const periodRange = schedulePeriod ? `${schedulePeriod.startDate} to ${schedulePeriod.endDate}` : '';
 
   const selectedGroup = currentUser.role === 'admin'
     ? groups.find(group => group.id === exportGroupId)
@@ -171,7 +293,8 @@ export const exportScheduleToPDF = ({
   if (groupShifts && !groupShifts.some(shift => exportUsersMap.has(shift.userId))) {
     throw new Error('No staff records found for this group’s shifts.');
   }
-  const entriesByDate = new Map<string, { name: string; code: string }[]>();
+  const standard = new Map([['morning', 'เช้า'], ['afternoon', 'บ่าย'], ['night', 'ดึก']]);
+  const entriesByDate = new Map<string, Duty[]>();
   for (const shift of groupShifts ?? periodShifts) {
     const staff = exportUsersMap.get(shift.userId);
     if (!staff) continue;
@@ -182,118 +305,19 @@ export const exportScheduleToPDF = ({
     const isCrossGroup = selectedGroup
       ? staffGroupId && staffGroupId !== selectedGroup.id && selectedGroup.id !== 'group-universal'
       : shift.targetGroupId && shift.targetGroupId !== scopeGroupId;
+    const templateName = template?.name.trim() || shift.templateId || 'ไม่ระบุกะ';
     const entry = {
-      name: staff.name?.trim().replace(/\s+/g, ' ') || getSafeUserName(staff),
-      code: (getShiftShortCode(template) || 'SFT') + (isCrossGroup ? '*' : '')
+      name: (staff.name?.trim().replace(/\s+/g, ' ') || getSafeUserName(staff)) + (isCrossGroup ? '*' : ''),
+      label: standard.get(templateName.toLowerCase()) ?? templateName
     };
     const dayEntries = entriesByDate.get(shift.date) ?? [];
     dayEntries.push(entry);
     entriesByDate.set(shift.date, dayEntries);
   }
 
-  const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  const dayLabels = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
-  const dayMs = 86_400_000;
-  const weeks = new Map<number, (string | undefined)[]>();
-  for (const date of datesArray) {
-    const utcDate = new Date(`${date}T00:00:00Z`);
-    const weekday = utcDate.getUTCDay();
-    const sunday = utcDate.getTime() - weekday * dayMs;
-    const week = weeks.get(sunday) ?? Array<string | undefined>(7).fill(undefined);
-    week[weekday] = date;
-    weeks.set(sunday, week);
-  }
-
   const JsPDFDoc = (jsPDF as any).jsPDF || jsPDF;
   const doc: jsPDF = new JsPDFDoc('landscape');
-  const pageMargin = 14;
-  const calendarWidth = doc.internal.pageSize.getWidth() - pageMargin * 2;
-  const cellWidth = calendarWidth / 7;
-  const calendarTop = 32;
-  const headerHeight = 8;
-  const calendarBottom = 188;
-  const dateHeight = 8;
-  const entryHeight = 4.6;
-  const cellPadding = 2.5;
-  const minWeekHeight = 34;
-  const weekCapacity = Math.floor((calendarBottom - calendarTop - headerHeight - dateHeight - cellPadding) / entryHeight);
-
-  const drawPageHeader = () => {
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(16);
-    doc.setTextColor(30, 41, 59);
-    drawCalendarText(doc, `DutyFlow: ${groupName} Duty Schedule`, pageMargin, 16, calendarWidth);
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(10);
-    drawCalendarText(doc, `Rotation: ${periodTitle} (${periodRange})`, pageMargin, 23, calendarWidth);
-    doc.setFontSize(8);
-    doc.setTextColor(71, 85, 105);
-    doc.text(`Generated: ${new Date().toLocaleDateString('en-GB')} | User: ${getSafeUserName(currentUser)}`, pageMargin, 28);
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9);
-    weekdays.forEach((weekday, index) => {
-      const x = pageMargin + index * cellWidth;
-      doc.setFillColor(index === 0 || index === 6 ? '#92400e' : '#1e293b');
-      doc.rect(x, calendarTop, cellWidth, headerHeight, 'F');
-      doc.setTextColor(255, 255, 255);
-      doc.text(weekday, x + cellWidth / 2, calendarTop + 5.5, { align: 'center' });
-    });
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7);
-    doc.setTextColor(71, 85, 105);
-    doc.text('WD = Weekday | HD = Holiday | M = Morning | A = Afternoon | N = Night | * = Cross-group | Shaded = Sat/Sun', pageMargin, 195);
-    doc.text(String(doc.getNumberOfPages()), pageMargin + calendarWidth, 195, { align: 'right' });
-    return calendarTop + headerHeight;
-  };
-
-  let y = drawPageHeader();
-  const sortedWeeks = [...weeks.entries()].sort(([left], [right]) => left - right);
-  for (const [, week] of sortedWeeks) {
-    const entries = week.map(date => date ? entriesByDate.get(date) ?? [] : []);
-    const entryCount = Math.max(...entries.map(dayEntries => dayEntries.length));
-
-    // Keep normal weeks together. Repeat the dates if a dense week spans pages.
-    for (let offset = 0; offset < Math.max(1, entryCount); offset += weekCapacity) {
-      const rowEntries = Math.min(weekCapacity, entryCount - offset);
-      const height = Math.max(minWeekHeight, dateHeight + rowEntries * entryHeight + cellPadding);
-      if (y + height > calendarBottom) {
-        doc.addPage();
-        y = drawPageHeader();
-      }
-
-      week.forEach((date, column) => {
-        const x = pageMargin + column * cellWidth;
-        doc.setDrawColor(203, 213, 225);
-        doc.setLineWidth(0.2);
-        doc.setFillColor(!date ? '#f1f5f9' : column === 0 || column === 6 ? '#fef3c7' : '#ffffff');
-        doc.rect(x, y, cellWidth, height, 'FD');
-        if (!date) return;
-
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(9);
-        doc.setTextColor(30, 41, 59);
-        const dateLabel = dayLabels.format(new Date(`${date}T00:00:00Z`));
-        doc.text(offset ? `${dateLabel} (cont.)` : dateLabel, x + cellPadding, y + 5.6);
-
-        entries[column].slice(offset, offset + weekCapacity).forEach(({ name, code }, index) => {
-          const baseline = y + dateHeight + (index + 1) * entryHeight - 1;
-          doc.setFontSize(8.5);
-          doc.setFont('helvetica', 'bold');
-          doc.setTextColor(30, 64, 175);
-          const codeWidth = doc.getTextWidth(code);
-          doc.text(code, x + cellWidth - cellPadding, baseline, { align: 'right' });
-
-          doc.setFont('helvetica', 'normal');
-          doc.setTextColor(30, 41, 59);
-          drawCalendarText(doc, name, x + cellPadding, baseline, cellWidth - 3 * cellPadding - codeWidth);
-        });
-      });
-      y += height;
-    }
-  }
+  drawDailyRoster(doc, groupName, periodTitle, [...new Set(datesArray)].sort(), entriesByDate);
 
   const cleanTitle = periodTitle.replace(/\s+/g, '_');
   const cleanGroup = groupName.replace(/\s+/g, '_');
